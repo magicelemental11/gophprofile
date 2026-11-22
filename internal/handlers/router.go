@@ -57,7 +57,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Use(
 		middleware.RequestID,
 		traceRequests,
-		middleware.ClientIPFromRemoteAddr,
+		clientIP(d.Security.TrustedProxies),
 		observeRequests(d.Logger, d.Metrics),
 		middleware.Recoverer,
 		middleware.Timeout(requestTimeout),
@@ -154,6 +154,7 @@ func observeRequests(log *slog.Logger, obs RequestObserver) func(http.Handler) h
 				slog.Int("bytes", ww.BytesWritten()),
 				slog.Duration("duration", duration),
 				slog.String("request_id", middleware.GetReqID(r.Context())),
+				slog.String("client_ip", middleware.GetClientIP(r.Context())),
 			)
 		})
 	}

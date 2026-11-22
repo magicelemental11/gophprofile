@@ -244,6 +244,7 @@ make run-worker
 | `CORS_ALLOWED_ORIGINS` | `-cors-allowed-origins` | пусто | server |
 | `RATE_LIMIT_RPS` | `-rate-limit-rps` | `100` | server |
 | `UPLOAD_RATE_LIMIT` | `-upload-rate-limit` | `10` | server |
+| `TRUSTED_PROXIES` | `-trusted-proxies` | пусто — `X-Forwarded-For` не учитывается; CIDR прокси через запятую | server |
 | `SHUTDOWN_DELAY` | `-shutdown-delay` | `5s` — после SIGTERM `/readyz` отдаёт 503, сервер ещё принимает запросы | server |
 | `SHUTDOWN_TIMEOUT` | `-shutdown-timeout` | `15s` — на завершение запросов в работе | server |
 | `WORKER_PREFETCH` | `-prefetch` | `10` | worker |
@@ -313,7 +314,9 @@ curl http://localhost:8080/health
 
 - Формат определяется по magic bytes (JPEG, PNG, WebP), расширение и `Content-Type` клиента не учитываются. Перед декодированием проверяются размеры — больше 8000×8000 отклоняется (защита от decompression bomb), затем файл декодируется целиком: обрезанные файлы и данные после конца PNG или WebP (полиглоты) дают 400.
 - Тело запроса ограничено через `MaxBytesReader` на обоих путях загрузки (`POST /api/v1/avatars` и `POST /web/upload`): `MAX_UPLOAD_SIZE` плюс 1 МБ на служебные части multipart, превышение — 413.
-- Rate limiting по IP клиента (`RemoteAddr`): общий лимит на `/api/*` — `RATE_LIMIT_RPS` запросов в секунду, отдельный на загрузку через API и веб вместе — `UPLOAD_RATE_LIMIT` в минуту. Ответ 429 `{"error":"Too many requests"}` с `Retry-After`. Значение `0` отключает лимит. За обратным прокси все клиенты попадут в одну корзину — тогда лимиты нужно ставить на прокси.
+- Rate limiting по IP клиента: общий лимит на `/api/*` — `RATE_LIMIT_RPS` запросов в секунду, отдельный на загрузку через API и веб вместе — `UPLOAD_RATE_LIMIT` в минуту. Ответ 429 `{"error":"Too many requests"}` с `Retry-After`. Значение `0` отключает лимит.
+- IP клиента — `RemoteAddr`. За обратным прокси (ingress-nginx) в `TRUSTED_PROXIES` перечисляются его сети: если запрос пришёл с доверенного адреса, клиентом считается самый правый адрес `X-Forwarded-For` вне доверенных сетей, иначе — `RemoteAddr`, так что подделанный заголовок от клиента напрямую не работает. Тот же IP пишется в access-лог (`client_ip`). ingress-nginx с настройками по умолчанию перезаписывает `X-Forwarded-For` адресом, который видит сам; `use-forwarded-headers` включать нельзя — тогда клиент сможет подставить любой адрес. Если в заголовке нет адреса вне доверенных сетей, клиентом считается сам прокси.
+- Лимиты считаются в памяти каждой реплики сервера: при N репликах суммарный лимит для клиента — лимит × N, и он плавает вместе с HPA. Это осознанный компромисс: общий счётчик требует Redis, а грубую защиту на входе даёт `limit-rps` ingress-nginx.
 - CORS: `CORS_ALLOWED_ORIGINS` — список origin через запятую (`*` — любой), им разрешены `GET, POST, DELETE` с заголовками `Content-Type, X-User-ID`. Картинки (`GET /api/v1/avatars/{id}`, `GET /api/v1/users/{user_id}/avatar`) доступны с любого origin, чтобы их можно было встраивать на сторонние сайты.
 - `X-User-ID` и `{user_id}` в пути: непустая строка до 255 символов из `A-Z a-z 0-9 . _ % + @ -`, иначе 400 `{"error":"Invalid user id"}`.
 - Все ответы идут с `X-Content-Type-Options: nosniff`, картинки — с `Content-Disposition: inline`. Имя файла из формы очищается от путей и управляющих символов и обрезается до 255 символов перед записью в БД. Внутренние ошибки возвращаются клиенту как `{"error":"Internal server error"}` без подробностей.

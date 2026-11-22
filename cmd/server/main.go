@@ -137,6 +137,7 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 			CORSAllowedOrigins: cfg.CORSAllowedOrigins,
 			RateLimitRPS:       cfg.RateLimitRPS,
 			UploadRateLimit:    cfg.UploadRateLimit,
+			TrustedProxies:     cfg.TrustedProxies,
 		},
 	})
 	srv := &http.Server{

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -47,6 +48,8 @@ type Server struct {
 	RateLimitRPS int
 	// UploadRateLimit limits uploads per minute from one IP; zero disables the limit.
 	UploadRateLimit int
+	// TrustedProxies are the networks whose X-Forwarded-For is believed; empty trusts no one.
+	TrustedProxies []netip.Prefix
 	// ShutdownDelay is how long the server keeps serving after a stop signal while readiness fails.
 	ShutdownDelay time.Duration
 	// ShutdownTimeout bounds draining of the requests in flight.
@@ -92,6 +95,7 @@ var serverBindings = []binding{
 	{"cors-allowed-origins", "CORS_ALLOWED_ORIGINS"},
 	{"rate-limit-rps", "RATE_LIMIT_RPS"},
 	{"upload-rate-limit", "UPLOAD_RATE_LIMIT"},
+	{"trusted-proxies", "TRUSTED_PROXIES"},
 	{"shutdown-delay", "SHUTDOWN_DELAY"},
 	{"shutdown-timeout", "SHUTDOWN_TIMEOUT"},
 }
@@ -121,6 +125,11 @@ func LoadServer(args []string) (Server, error) {
 	})
 	fs.IntVar(&cfg.RateLimitRPS, "rate-limit-rps", 100, "API requests per second from one IP, 0 disables (env RATE_LIMIT_RPS)")
 	fs.IntVar(&cfg.UploadRateLimit, "upload-rate-limit", 10, "uploads per minute from one IP, 0 disables (env UPLOAD_RATE_LIMIT)")
+	fs.Func("trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For is trusted, empty trusts none (env TRUSTED_PROXIES)", func(v string) error {
+		prefixes, err := parsePrefixes(splitList(v))
+		cfg.TrustedProxies = prefixes
+		return err
+	})
 	fs.DurationVar(&cfg.ShutdownDelay, "shutdown-delay", 5*time.Second, "time to keep serving after a stop signal with readiness failing (env SHUTDOWN_DELAY)")
 	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", 15*time.Second, "time to drain requests in flight on shutdown (env SHUTDOWN_TIMEOUT)")
 	if err := parse(fs, args, append(serverBindings, commonBindings...)); err != nil {
@@ -187,6 +196,18 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+func parsePrefixes(cidrs []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 func registerCommon(fs *flag.FlagSet, c *Common, metricsAddress string) {

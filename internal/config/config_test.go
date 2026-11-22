@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"testing"
 	"time"
@@ -44,6 +45,7 @@ func TestLoadServerDefaults(t *testing.T) {
 	assert.Equal(t, 5*time.Second, cfg.ShutdownDelay)
 	assert.Equal(t, 15*time.Second, cfg.ShutdownTimeout)
 	assert.True(t, cfg.MigrateOnStart)
+	assert.Empty(t, cfg.TrustedProxies)
 }
 
 func TestLoadMigrateOnStart(t *testing.T) {
@@ -102,6 +104,17 @@ func TestLoadServerSecurity(t *testing.T) {
 	assert.Equal(t, 0, cfg.UploadRateLimit)
 }
 
+func TestLoadServerTrustedProxies(t *testing.T) {
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+	cfg, err := LoadServer(requiredArgs)
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, cfg.TrustedProxies)
+
+	cfg, err = LoadServer(append([]string{"-trusted-proxies", "10.42.0.0/16, fd00::/8,"}, requiredArgs...))
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("fd00::/8")}, cfg.TrustedProxies)
+}
+
 func TestLoadServerEnv(t *testing.T) {
 	t.Setenv("ADDRESS", ":9999")
 	t.Setenv("DATABASE_DSN", "postgres://env/db")
@@ -147,6 +160,8 @@ func TestLoadServerErrors(t *testing.T) {
 		"neg delay":    {args: append([]string{"-shutdown-delay", "-1s"}, requiredArgs...)},
 		"zero timeout": {args: requiredArgs, env: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}},
 		"bad duration": {args: requiredArgs, env: map[string]string{"SHUTDOWN_DELAY": "5"}},
+		"bad cidr":     {args: append([]string{"-trusted-proxies", "10.0.0.0/33"}, requiredArgs...)},
+		"bare ip":      {args: requiredArgs, env: map[string]string{"TRUSTED_PROXIES": "10.0.0.1"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {

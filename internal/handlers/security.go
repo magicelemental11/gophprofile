@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"net/netip"
 	"regexp"
 	"slices"
 	"time"
@@ -13,11 +14,13 @@ import (
 	"github.com/magicelemental11/gophprofile/internal/domain"
 )
 
-// Security holds the request limits and the CORS policy; zero limits disable rate limiting.
+// Security holds the request limits, the CORS policy and the proxies whose X-Forwarded-For names the client.
+// Zero limits disable rate limiting; no trusted proxies means the TCP peer is the client.
 type Security struct {
 	CORSAllowedOrigins []string
 	RateLimitRPS       int
 	UploadRateLimit    int
+	TrustedProxies     []netip.Prefix
 }
 
 var imagePath = regexp.MustCompile(`^/api/v1/(avatars/[^/]+|users/[^/]+/avatar)$`)
@@ -40,6 +43,27 @@ func corsHandler(allowed []string) func(http.Handler) http.Handler {
 		ExposedHeaders: []string{"Location", "ETag", "Retry-After"},
 		MaxAge:         300,
 	})
+}
+
+func clientIP(trusted []netip.Prefix) func(http.Handler) http.Handler {
+	if len(trusted) == 0 {
+		return middleware.ClientIPFromRemoteAddr
+	}
+	cidrs := make([]string, len(trusted))
+	for i, p := range trusted {
+		cidrs[i] = p.String()
+	}
+	fromXFF := middleware.ClientIPFromXFF(cidrs...)
+	return func(next http.Handler) http.Handler {
+		fromPeer := middleware.ClientIPFromRemoteAddr(next)
+		return fromXFF(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if middleware.GetClientIPAddr(r.Context()).IsValid() {
+				next.ServeHTTP(w, r)
+				return
+			}
+			fromPeer.ServeHTTP(w, r)
+		}))
+	}
 }
 
 func rateLimit(limit int, window time.Duration) func(http.Handler) http.Handler {
