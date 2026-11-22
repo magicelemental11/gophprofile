@@ -418,3 +418,61 @@ func TestLiteralPercentInPathDecodedOnce(t *testing.T) {
 	serve(svc, httptest.NewRequest(http.MethodGet, "/api/v1/users/a%2541/avatar", nil))
 	assert.Equal(t, "a%41", svc.opened.user)
 }
+
+func TestDependencyUnavailable(t *testing.T) {
+	unavailable := fmt.Errorf("put key: %w", &domain.UnavailableError{Dependency: "s3", RetryAfter: 15 * time.Second, Err: errors.New("open")})
+	tests := map[string]struct {
+		svc *fakeService
+		req func(t *testing.T) *http.Request
+	}{
+		"upload": {
+			svc: &fakeService{uploadErr: unavailable},
+			req: func(t *testing.T) *http.Request { return multipartRequest(t, "file", []byte("x")) },
+		},
+		"image": {
+			svc: &fakeService{readErr: unavailable},
+			req: func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/api/v1/avatars/a1", nil) },
+		},
+		"user image": {
+			svc: &fakeService{readErr: unavailable},
+			req: func(*testing.T) *http.Request {
+				return httptest.NewRequest(http.MethodGet, "/api/v1/users/gopher/avatar", nil)
+			},
+		},
+		"delete": {
+			svc: &fakeService{deleteErr: unavailable},
+			req: func(*testing.T) *http.Request {
+				r := httptest.NewRequest(http.MethodDelete, "/api/v1/avatars/a1", nil)
+				r.Header.Set("X-User-ID", "gopher")
+				return r
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := serve(tt.svc, tt.req(t))
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			assert.Equal(t, "15", rec.Header().Get("Retry-After"))
+			assert.JSONEq(t, `{"error":"Service temporarily unavailable"}`, rec.Body.String())
+			assert.Zero(t, tt.svc.uploads.rejected, "not a client error")
+		})
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	tests := map[string]struct {
+		err  error
+		want string
+	}{
+		"rounded up":  {err: &domain.UnavailableError{RetryAfter: 1500 * time.Millisecond}, want: "2"},
+		"at least 1s": {err: &domain.UnavailableError{RetryAfter: time.Millisecond}, want: "1"},
+		"no hint":     {err: fmt.Errorf("put: %w", domain.ErrUnavailable), want: ""},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			rec := serve(&fakeService{uploadErr: tt.err}, multipartRequest(t, "file", []byte("x")))
+			assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+			assert.Equal(t, tt.want, rec.Header().Get("Retry-After"))
+		})
+	}
+}

@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/magicelemental11/gophprofile/internal/breaker"
 	"github.com/magicelemental11/gophprofile/internal/domain"
 )
 
@@ -26,7 +28,7 @@ func TestRelayDrainsFullBatches(t *testing.T) {
 	repo, pub := newFakeRepo(), &fakePublisher{}
 	events := queueEvents(repo, relayBatch*2+1)
 
-	NewRelay(repo, pub, slog.New(slog.DiscardHandler), time.Hour).drain(context.Background())
+	NewRelay(repo, pub, nil, slog.New(slog.DiscardHandler), time.Hour).drain(context.Background())
 
 	assert.Equal(t, events, pub.published())
 	assert.Empty(t, repo.queued())
@@ -35,7 +37,7 @@ func TestRelayDrainsFullBatches(t *testing.T) {
 func TestRelayKeepsFailedEvents(t *testing.T) {
 	repo, pub := newFakeRepo(), &fakePublisher{fails: 1}
 	events := queueEvents(repo, 2)
-	r := NewRelay(repo, pub, slog.New(slog.DiscardHandler), time.Hour)
+	r := NewRelay(repo, pub, nil, slog.New(slog.DiscardHandler), time.Hour)
 
 	r.drain(context.Background())
 	assert.Empty(t, pub.published())
@@ -51,7 +53,7 @@ func TestRelayRepoFailure(t *testing.T) {
 	queueEvents(repo, 1)
 	repo.failNext = errBoom
 
-	NewRelay(repo, pub, slog.New(slog.DiscardHandler), time.Hour).drain(context.Background())
+	NewRelay(repo, pub, nil, slog.New(slog.DiscardHandler), time.Hour).drain(context.Background())
 	assert.Empty(t, pub.published())
 	assert.Len(t, repo.queued(), 1)
 }
@@ -61,7 +63,7 @@ func TestRelayRunPublishesUntilCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
-		NewRelay(repo, pub, slog.New(slog.DiscardHandler), 5*time.Millisecond).Run(ctx)
+		NewRelay(repo, pub, nil, slog.New(slog.DiscardHandler), 5*time.Millisecond).Run(ctx)
 		close(done)
 	}()
 
@@ -82,9 +84,28 @@ func TestUploadEventReachesBroker(t *testing.T) {
 	a := e.upload(t, "u")
 	pub := &fakePublisher{}
 
-	NewRelay(e.repo, pub, slog.New(slog.DiscardHandler), time.Hour).drain(context.Background())
+	NewRelay(e.repo, pub, nil, slog.New(slog.DiscardHandler), time.Hour).drain(context.Background())
 
 	events := pub.published()
 	require.Len(t, events, 1)
 	assert.Equal(t, a.ID, decodeEvent[domain.AvatarUploadEvent](t, events[0]).AvatarID)
+}
+
+func TestRelayWaitsWhileBreakerIsOpen(t *testing.T) {
+	var logs strings.Builder
+	lg := slog.New(slog.NewTextHandler(&logs, nil))
+	repo, pub := newFakeRepo(), &fakePublisher{fails: 5}
+	events := queueEvents(repo, 2)
+	br := breaker.New("broker", breaker.Settings{Logger: lg})
+	r := NewRelay(repo, pub, br, lg, time.Hour)
+
+	for range 20 {
+		r.drain(context.Background())
+	}
+	assert.Equal(t, breaker.StateOpen, br.State())
+	assert.Equal(t, 0, pub.fails, "publisher is not called once the breaker is open")
+	assert.Equal(t, events, repo.queued())
+	assert.Equal(t, 5, strings.Count(logs.String(), "publish outbox events"),
+		"failures are logged until the breaker opens, then only the transition is")
+	assert.Equal(t, 1, strings.Count(logs.String(), "to=open"))
 }

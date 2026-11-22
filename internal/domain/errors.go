@@ -1,6 +1,9 @@
 package domain
 
-import "errors"
+import (
+	"errors"
+	"time"
+)
 
 // Domain errors mapped to API responses.
 var (
@@ -11,7 +14,36 @@ var (
 	ErrInvalidParam  = errors.New("invalid parameter")
 	// ErrIncompleteUpload means the request body ended or broke before the file was read.
 	ErrIncompleteUpload = errors.New("incomplete upload")
+	// ErrUnavailable means a dependency is failing and calls to it are suspended for a while.
+	ErrUnavailable = errors.New("service temporarily unavailable")
 )
+
+// UnavailableError is ErrUnavailable for a known dependency, with the time after which calls
+// to it are tried again.
+type UnavailableError struct {
+	Dependency string
+	RetryAfter time.Duration
+	Err        error
+}
+
+func (e *UnavailableError) Error() string {
+	msg := ErrUnavailable.Error()
+	if e.Dependency != "" {
+		msg += ": " + e.Dependency
+	}
+	if e.Err != nil {
+		msg += ": " + e.Err.Error()
+	}
+	return msg
+}
+
+// Unwrap makes the error match both ErrUnavailable and its cause.
+func (e *UnavailableError) Unwrap() []error {
+	if e.Err == nil {
+		return []error{ErrUnavailable}
+	}
+	return []error{ErrUnavailable, e.Err}
+}
 
 // IsClientError reports whether err is caused by the request rather than by a failure of the service.
 func IsClientError(err error) bool {

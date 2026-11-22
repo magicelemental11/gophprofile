@@ -16,19 +16,21 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
+	"github.com/magicelemental11/gophprofile/internal/breaker"
 	"github.com/magicelemental11/gophprofile/internal/config"
 	"github.com/magicelemental11/gophprofile/internal/domain"
 	"github.com/magicelemental11/gophprofile/internal/telemetry"
 )
 
-// Storage keeps objects in one bucket.
+// Storage keeps objects in one bucket. All calls but Ping go through the circuit breaker.
 type Storage struct {
-	client *minio.Client
-	bucket string
+	client  *minio.Client
+	bucket  string
+	breaker *breaker.Breaker
 }
 
-// New connects to the storage and creates the bucket when it is missing.
-func New(ctx context.Context, cfg config.S3) (*Storage, error) {
+// New connects to the storage and creates the bucket when it is missing; br may be nil.
+func New(ctx context.Context, cfg config.S3, br *breaker.Breaker) (*Storage, error) {
 	transport, err := minio.DefaultTransport(cfg.UseSSL)
 	if err != nil {
 		return nil, fmt.Errorf("create s3 transport: %w", err)
@@ -41,7 +43,7 @@ func New(ctx context.Context, cfg config.S3) (*Storage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create s3 client: %w", err)
 	}
-	s := &Storage{client: client, bucket: cfg.Bucket}
+	s := &Storage{client: client, bucket: cfg.Bucket, breaker: br}
 	exists, err := client.BucketExists(ctx, cfg.Bucket)
 	if err != nil {
 		return nil, fmt.Errorf("check bucket: %w", err)
@@ -59,7 +61,7 @@ func New(ctx context.Context, cfg config.S3) (*Storage, error) {
 // Put uploads an object and returns its ETag.
 func (s *Storage) Put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (string, error) {
 	ctx, span := s.startSpan(ctx, "put_object", semconv.AWSS3Key(key), attribute.Int64("file_size", size))
-	etag, err := s.put(ctx, key, r, size, contentType)
+	etag, err := breaker.Call(s.breaker, func() (string, error) { return s.put(ctx, key, r, size, contentType) })
 	endSpan(span, err)
 	return etag, err
 }
@@ -67,7 +69,7 @@ func (s *Storage) Put(ctx context.Context, key string, r io.Reader, size int64, 
 func (s *Storage) put(ctx context.Context, key string, r io.Reader, size int64, contentType string) (string, error) {
 	info, err := s.client.PutObject(ctx, s.bucket, key, r, size, minio.PutObjectOptions{ContentType: contentType})
 	if err != nil {
-		return "", fmt.Errorf("put %s: %w", key, err)
+		return "", fmt.Errorf("put %s: %w", key, domainError(err))
 	}
 	return info.ETag, nil
 }
@@ -75,7 +77,7 @@ func (s *Storage) put(ctx context.Context, key string, r io.Reader, size int64, 
 // Get opens an object for reading; a missing object is domain.ErrNotFound.
 func (s *Storage) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	ctx, span := s.startSpan(ctx, "get_object", semconv.AWSS3Key(key))
-	body, err := s.get(ctx, key)
+	body, err := breaker.Call(s.breaker, func() (io.ReadCloser, error) { return s.get(ctx, key) })
 	endSpan(span, err)
 	return body, err
 }
@@ -83,14 +85,11 @@ func (s *Storage) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 func (s *Storage) get(ctx context.Context, key string) (io.ReadCloser, error) {
 	obj, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
 	if err != nil {
-		return nil, fmt.Errorf("get %s: %w", key, err)
+		return nil, fmt.Errorf("get %s: %w", key, domainError(err))
 	}
 	if _, err := obj.Stat(); err != nil {
 		_ = obj.Close()
-		if minio.ToErrorResponse(err).Code == minio.NoSuchKey {
-			return nil, fmt.Errorf("get %s: %w", key, domain.ErrNotFound)
-		}
-		return nil, fmt.Errorf("get %s: %w", key, err)
+		return nil, fmt.Errorf("get %s: %w", key, domainError(err))
 	}
 	return obj, nil
 }
@@ -98,7 +97,7 @@ func (s *Storage) get(ctx context.Context, key string) (io.ReadCloser, error) {
 // Delete removes objects; keys that do not exist are ignored.
 func (s *Storage) Delete(ctx context.Context, keys []string) error {
 	ctx, span := s.startSpan(ctx, "remove_objects", attribute.Int("keys", len(keys)))
-	err := s.remove(ctx, keys)
+	err := s.breaker.Do(func() error { return s.remove(ctx, keys) })
 	endSpan(span, err)
 	return err
 }
@@ -106,7 +105,7 @@ func (s *Storage) Delete(ctx context.Context, keys []string) error {
 func (s *Storage) remove(ctx context.Context, keys []string) error {
 	for _, key := range keys {
 		if err := s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{}); err != nil {
-			return fmt.Errorf("delete %s: %w", key, err)
+			return fmt.Errorf("delete %s: %w", key, domainError(err))
 		}
 	}
 	return nil
@@ -122,6 +121,16 @@ func (s *Storage) Ping(ctx context.Context) error {
 		return fmt.Errorf("bucket %s does not exist", s.bucket)
 	}
 	return nil
+}
+
+func domainError(err error) error {
+	switch minio.ToErrorResponse(err).Code {
+	case minio.NoSuchKey:
+		return domain.ErrNotFound
+	case minio.XMinioInvalidObjectName:
+		return fmt.Errorf("%w: %w", domain.ErrInvalidParam, err)
+	}
+	return err
 }
 
 const tracerName = "github.com/magicelemental11/gophprofile/internal/storage/s3"

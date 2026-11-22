@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/magicelemental11/gophprofile/internal/breaker"
 	"github.com/magicelemental11/gophprofile/internal/broker/rabbitmq"
 	"github.com/magicelemental11/gophprofile/internal/config"
 	"github.com/magicelemental11/gophprofile/internal/handlers"
@@ -86,7 +87,9 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	store, err := s3.New(ctx, cfg.S3)
+	storageBreaker := breaker.New("s3", breaker.Settings{Logger: lg})
+	brokerBreaker := breaker.New("broker", breaker.Settings{Logger: lg})
+	store, err := s3.New(ctx, cfg.S3, storageBreaker)
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
@@ -100,6 +103,7 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	err = m.Register(
 		metrics.NewPoolCollector(func() metrics.PoolStat { return repo.PoolStat() }),
 		metrics.NewStatsCollector(repo, storageTopUsers, statsTimeout),
+		breaker.NewCollector(storageBreaker, brokerBreaker),
 	)
 	if err != nil {
 		return err
@@ -112,7 +116,7 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	relayCtx, stopRelay := context.WithCancel(context.WithoutCancel(ctx))
 	relayDone := make(chan struct{})
 	go func() {
-		service.NewRelay(repo, broker, lg, relayInterval).Run(relayCtx)
+		service.NewRelay(repo, broker, brokerBreaker, lg, relayInterval).Run(relayCtx)
 		close(relayDone)
 	}()
 	defer func() {

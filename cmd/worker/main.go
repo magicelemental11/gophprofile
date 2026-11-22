@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/magicelemental11/gophprofile/internal/breaker"
 	"github.com/magicelemental11/gophprofile/internal/broker/rabbitmq"
 	"github.com/magicelemental11/gophprofile/internal/config"
 	"github.com/magicelemental11/gophprofile/internal/health"
@@ -78,7 +79,8 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	store, err := s3.New(ctx, cfg.S3)
+	storageBreaker := breaker.New("s3", breaker.Settings{Logger: lg})
+	store, err := s3.New(ctx, cfg.S3, storageBreaker)
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
@@ -89,7 +91,11 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	defer func() { _ = broker.Close() }()
 
 	m := metrics.New()
-	if err := m.Register(metrics.NewPoolCollector(func() metrics.PoolStat { return repo.PoolStat() })); err != nil {
+	err = m.Register(
+		metrics.NewPoolCollector(func() metrics.PoolStat { return repo.PoolStat() }),
+		breaker.NewCollector(storageBreaker),
+	)
+	if err != nil {
 		return err
 	}
 	var stopping atomic.Bool

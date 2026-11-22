@@ -243,3 +243,40 @@ tests:
       - eval_time: 9m
         alertname: OutboxBacklog
         exp_alerts: []
+
+  - name: a breaker that keeps reopening fires CircuitBreakerOpen
+    interval: 15s
+    input_series:
+      - series: 'circuit_breaker_state{job="server",instance="server:9091",name="s3"}'
+        values: '0x3 2 1 2 1 2 1 2 1 2 1 2 1 2 1 2 1 0x8'
+      - series: 'circuit_breaker_state{job="server",instance="server:9091",name="broker"}'
+        values: '0x27'
+    alert_rule_test:
+      - eval_time: 1m45s
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 3m30s
+        alertname: CircuitBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: server
+              instance: server:9091
+              name: s3
+            exp_annotations:
+              summary: Circuit breaker s3 is open
+              description: "server has been failing fast on calls to s3 for over a minute; the API answers 503."
+              runbook_url: https://github.com/magicelemental11/gophprofile#circuitbreakeropen
+      - eval_time: 6m30s
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+
+  - name: a breaker left half-open without traffic does not fire CircuitBreakerOpen
+    interval: 15s
+    input_series:
+      - series: 'circuit_breaker_state{job="worker",instance="worker:9091",name="s3"}'
+        values: '0x3 2 1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []

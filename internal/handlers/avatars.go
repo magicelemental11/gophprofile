@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -318,7 +320,15 @@ func (h *api) respondDeleted(w http.ResponseWriter, r *http.Request, err error) 
 
 func (h *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	code, body := h.classify(r.Context(), err)
+	setRetryAfter(w, err)
 	writeJSON(w, code, body)
+}
+
+func setRetryAfter(w http.ResponseWriter, err error) {
+	var ue *domain.UnavailableError
+	if errors.As(err, &ue) && ue.RetryAfter > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(ue.RetryAfter.Seconds()))))
+	}
 }
 
 func (h *api) classify(ctx context.Context, err error) (int, errorBody) {
@@ -340,6 +350,8 @@ func (h *api) classify(ctx context.Context, err error) (int, errorBody) {
 		return http.StatusNotFound, errorBody{Error: "Avatar not found"}
 	case errors.Is(err, domain.ErrForbidden):
 		return http.StatusForbidden, errorBody{Error: "Forbidden", Details: "You can only delete your own avatars"}
+	case errors.Is(err, domain.ErrUnavailable):
+		return http.StatusServiceUnavailable, errorBody{Error: "Service temporarily unavailable"}
 	default:
 		h.log.ErrorContext(ctx, "request failed", slog.Any("error", err))
 		return http.StatusInternalServerError, errorBody{Error: "Internal server error"}

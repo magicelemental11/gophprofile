@@ -126,6 +126,8 @@ Server и worker отдают `/metrics` (Prometheus и OpenMetrics с exemplars
 | `worker_dead_lettered_total` | counter | `operation` | сообщения, отправленные в DLQ |
 | `db_pool_connections` | gauge | `state`: `acquired`, `idle`, `total` | соединения пула pgx |
 | `db_pool_max_connections`, `db_pool_acquires_total`, `db_pool_empty_acquires_total`, `db_pool_empty_acquire_wait_seconds_total` | | | размер пула, выдачи соединений и ожидание свободного |
+| `circuit_breaker_state` | gauge | `name`: `s3`, `broker` | состояние circuit breaker: 0 closed, 1 half-open, 2 open; у worker — только `s3` |
+| `circuit_breaker_transitions_total` | counter | `name`, `to` | переходы circuit breaker по состоянию, в которое он перешёл |
 
 Плюс стандартные `go_*` и `process_*`. Статистику хранилища, число аватаров и outbox отдаёт только server — запросом в PostgreSQL при каждом scrape. Метка `user_id` есть только у топ-10 по объёму: число временных рядов не растёт вместе с числом пользователей, а объём конкретного пользователя виден по запросу из размеров в `GET /api/v1/users/{user_id}/avatars`. Счётчики по известным меткам начинаются с нуля, поэтому графики и алерты видят 0, а не пропуск. Prometheus также снимает RabbitMQ (`rabbitmq_detailed_queue_messages{queue}` и общие счётчики сообщений) и MinIO (`minio_s3_requests_total`, ёмкость дисков).
 
@@ -164,7 +166,7 @@ OpenSearch запускается без security-плагина и слушае
 
 ```sh
 make load &                     # фоновая нагрузка, scripts/load.sh
-docker compose stop minio       # загрузки отвечают 500
+docker compose stop minio       # загрузки отвечают 500, после открытия circuit breaker — сразу 503
 # ~1 мин: HighErrorRate pending в http://localhost:9090/alerts, ещё 5 мин — firing,
 # через group_wait 30 с JSON алерта в docker compose logs alert-receiver
 docker compose start minio      # когда ошибки уйдут из 5-минутного окна — "status":"resolved"
@@ -172,7 +174,7 @@ docker compose stop worker      # через ~1.5 мин ServiceDown (critical)
 docker compose start worker
 ```
 
-Во время остановки MinIO воркер исчерпывает ретраи, сообщения уходят в `avatars.dlq` — сработает и `DeadLetterQueueGrowing`, а монитор OpenSearch пришлёт webhook об ошибках в логах.
+Во время остановки MinIO воркер исчерпывает ретраи, сообщения уходят в `avatars.dlq` — сработают и `CircuitBreakerOpen`, и `DeadLetterQueueGrowing`, а монитор OpenSearch пришлёт webhook об ошибках в логах.
 
 #### HighErrorRate
 
@@ -201,6 +203,10 @@ Prometheus не может снять метрики server или worker мин
 #### OutboxBacklog
 
 Больше 100 событий в outbox 5 минут: relay в server не публикует. Проверить доступность RabbitMQ и логи server.
+
+#### CircuitBreakerOpen
+
+Circuit breaker зависимости `name` (`s3` или `broker`) в server или worker больше минуты открыт или пробует вызовы и снова открывается: API отвечает 503, события ждут в outbox. Breaker, оставшийся half-open без трафика, алерт не поднимает. Проверить `/health` и сам MinIO или RabbitMQ; переходы видны в логах (`msg:"circuit breaker state changed"`). После восстановления зависимости breaker закрывается сам, перезапуск не нужен.
 
 ## Запуск для разработки
 
@@ -296,6 +302,8 @@ curl -i -X DELETE -H 'X-User-ID: gopher@example.com' http://localhost:8080/api/v
 curl http://localhost:8080/health
 # {"status":"ok","components":{"broker":"ok","database":"ok","storage":"ok"}}
 ```
+
+Вызовы MinIO (server и worker) и публикация событий в RabbitMQ идут через circuit breaker ([sony/gobreaker](https://github.com/sony/gobreaker)). Он открывается, если за 10 секунд было не меньше 5 вызовов и половина из них — сбои, или после 5 сбоев подряд, сколько бы они ни длились (клиент MinIO сам повторяет запрос несколько секунд, и в 10-секундное окно их помещается меньше пяти); «нет такого объекта» и отменённые клиентом запросы сбоем не считаются. Пока breaker открыт, запросы к картинкам, загрузка и удаление сразу получают 503 `{"error":"Service temporarily unavailable"}` с `Retry-After: 15`, а не ждут таймаутов и ретраев клиента MinIO; в метриках загрузка считается как `status="error"`. Через 15 секунд breaker пропускает до 3 пробных вызовов: успешные закрывают его, сбой открывает снова. Relay при открытом breaker не трогает брокер, события остаются в outbox до следующей попытки. Проверка зависимостей в `/health` идёт мимо breaker, чтобы показывать состояние самого MinIO и не держать breaker открытым. Смена состояния пишется в лог (открытие — `WARN`) и в метрики `circuit_breaker_*`. PostgreSQL не оборачивается: без БД сервис бесполезен, у пула pgx свои таймауты.
 
 ## Веб-интерфейс
 

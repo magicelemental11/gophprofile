@@ -76,3 +76,15 @@ groups:
           summary: Outbox events are not being published
           description: "{{ $value }} events wait in the outbox."
           runbook_url: https://github.com/magicelemental11/gophprofile#outboxbacklog
+
+      - alert: CircuitBreakerOpen
+        expr: |
+          max_over_time(circuit_breaker_state[1m]) == 2
+            and min_over_time(circuit_breaker_state[1m]) > 0
+        for: 15s
+        labels:
+          severity: critical
+        annotations:
+          summary: "Circuit breaker {{ $labels.name }} is open"
+          description: "{{ $labels.job }} has been failing fast on calls to {{ $labels.name }} for over a minute; the API answers 503."
+          runbook_url: https://github.com/magicelemental11/gophprofile#circuitbreakeropen

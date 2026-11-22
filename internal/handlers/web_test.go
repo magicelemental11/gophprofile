@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"bytes"
+	"fmt"
 	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -136,4 +138,12 @@ func TestWebUploadErrors(t *testing.T) {
 func TestWebUploadErrorKeepsUserID(t *testing.T) {
 	rec := serveWeb(t, &fakeService{uploadErr: domain.ErrInvalidFormat}, webUploadRequest(t, "<u1>", []byte("x")))
 	assert.Contains(t, rec.Body.String(), "user=&lt;u1&gt;")
+}
+
+func TestWebUploadUnavailable(t *testing.T) {
+	svc := &fakeService{uploadErr: fmt.Errorf("put: %w", &domain.UnavailableError{RetryAfter: 15 * time.Second})}
+	rec := serveWeb(t, svc, webUploadRequest(t, "u1", []byte("x")))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.Equal(t, "15", rec.Header().Get("Retry-After"))
+	assert.Contains(t, rec.Body.String(), "error=Service temporarily unavailable")
 }
