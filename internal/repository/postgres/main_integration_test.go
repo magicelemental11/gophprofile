@@ -5,11 +5,16 @@ package postgres
 import (
 	"context"
 	"log"
+	"log/slog"
+	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	tcpostgres "github.com/testcontainers/testcontainers-go/modules/postgres"
+
+	"github.com/magicelemental11/gophprofile/migrations"
 )
 
 var testDSN string
@@ -56,4 +61,36 @@ func TestMigrateIdempotent(t *testing.T) {
 		`SELECT count(*) FROM information_schema.tables WHERE table_name IN ('avatars', 'processed_messages', 'outbox')`).Scan(&n)
 	require.NoError(t, err)
 	require.Equal(t, 3, n)
+}
+
+func TestMigrateFreshDatabase(t *testing.T) {
+	ctx := context.Background()
+	admin := newTestRepo(t)
+	_, err := admin.pool.Exec(ctx, `CREATE DATABASE fresh`)
+	require.NoError(t, err)
+	t.Cleanup(func() { _, _ = admin.pool.Exec(ctx, `DROP DATABASE fresh WITH (FORCE)`) })
+
+	dsn, err := url.Parse(testDSN)
+	require.NoError(t, err)
+	dsn.Path = "/fresh"
+	r, err := Open(ctx, dsn.String(), 10*time.Second, slog.New(slog.DiscardHandler))
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+
+	v, dirty, err := r.SchemaVersion(ctx)
+	require.NoError(t, err)
+	require.Zero(t, v)
+	require.False(t, dirty)
+	require.ErrorIs(t, r.CheckSchema(ctx), ErrSchemaNotReady)
+
+	latest, err := migrations.Latest()
+	require.NoError(t, err)
+	for range 2 {
+		require.NoError(t, r.Migrate())
+		v, dirty, err = r.SchemaVersion(ctx)
+		require.NoError(t, err)
+		require.Equal(t, latest, v)
+		require.False(t, dirty)
+	}
+	require.NoError(t, r.CheckSchema(ctx))
 }

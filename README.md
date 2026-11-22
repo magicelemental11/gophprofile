@@ -211,23 +211,27 @@ make run-server    # миграции применяются при старте
 make run-worker
 ```
 
+Миграции можно применить и отдельно: `make migrate` (или `/app/migrate` в образе). Команда ждёт, пока PostgreSQL начнёт принимать подключения (до `MIGRATE_WAIT`), повторный запуск ничего не меняет. С `MIGRATE_ON_START=false` server и worker миграции не трогают, а только сверяют версию схемы и не стартуют, если она старше встроенных миграций или осталась «dirty» после сбоя.
+
 ## Настройки
 
 Каждый параметр задаётся флагом или переменной окружения; флаг приоритетнее.
 
 | Переменная | Флаг | По умолчанию | Кто читает |
 |---|---|---|---|
-| `DATABASE_DSN` | `-d` | обязательна | server, worker |
+| `DATABASE_DSN` | `-d` | обязательна | server, worker, migrate |
 | `AMQP_URL` | `-amqp` | обязательна | server, worker |
 | `S3_ENDPOINT` | `-s3-endpoint` | обязательна (`host:port`) | server, worker |
 | `S3_ACCESS_KEY` | `-s3-access-key` | обязательна | server, worker |
 | `S3_SECRET_KEY` | `-s3-secret-key` | обязательна | server, worker |
 | `S3_BUCKET` | `-s3-bucket` | `avatars` | server, worker |
 | `S3_USE_SSL` | `-s3-use-ssl` | `false` | server, worker |
-| `LOG_LEVEL` | `-log-level` | `info` | server, worker |
+| `LOG_LEVEL` | `-log-level` | `info` | server, worker, migrate |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `-otlp-endpoint` | пусто — трейсы не отправляются | server, worker |
 | `TRACE_SAMPLE_RATIO` | `-trace-sample-ratio` | `1` — доля записываемых новых трейсов, от 0 до 1 | server, worker |
 | `METRICS_ADDRESS` | `-metrics-address` | `:9091` у server, `:9092` у worker — адрес `/metrics` | server, worker |
+| `MIGRATE_ON_START` | `-migrate-on-start` | `true`; `false` — только проверка версии схемы | server, worker |
+| `MIGRATE_WAIT` | `-wait` | `60s` — сколько ждать доступности БД | migrate |
 | `ADDRESS` | `-a` | `:8080` | server |
 | `MAX_UPLOAD_SIZE` | `-max-upload-size` | `10485760` (10 МБ) | server |
 | `WEB_DIR` | `-web-dir` | `./web` | server |

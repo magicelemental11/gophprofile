@@ -7,7 +7,7 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 export VERSION
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: env build run-server run-worker docker-build up up-deps down logs test test-integration test-alerts cover lint load clean
+.PHONY: env build run-server run-worker migrate docker-build up up-deps down logs test test-integration test-alerts cover lint load clean
 
 env:
 	@test ! -e .env || { echo ".env already exists" >&2; exit 1; }
@@ -17,12 +17,16 @@ env:
 build:
 	go build -ldflags "$(LDFLAGS)" -o bin/server ./cmd/server
 	go build -ldflags "$(LDFLAGS)" -o bin/worker ./cmd/worker
+	go build -ldflags "$(LDFLAGS)" -o bin/migrate ./cmd/migrate
 
 run-server:
 	go run ./cmd/server
 
 run-worker:
 	go run ./cmd/worker
+
+migrate:
+	go run ./cmd/migrate
 
 docker-build:
 	docker compose build

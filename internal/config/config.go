@@ -31,6 +31,8 @@ type Common struct {
 	TraceSampleRatio float64
 	// MetricsAddress is where Prometheus metrics are served at /metrics.
 	MetricsAddress string
+	// MigrateOnStart applies migrations at startup; otherwise the schema version is only checked.
+	MigrateOnStart bool
 }
 
 // Server holds the HTTP server settings.
@@ -51,6 +53,14 @@ type Server struct {
 	ShutdownTimeout time.Duration
 }
 
+// Migrate holds the settings of the migration command.
+type Migrate struct {
+	DatabaseDSN string
+	LogLevel    string
+	// Wait is how long to keep retrying while the database is not reachable yet.
+	Wait time.Duration
+}
+
 // Worker holds the background worker settings.
 type Worker struct {
 	Common
@@ -67,6 +77,7 @@ var commonBindings = []binding{
 	{"otlp-endpoint", "OTEL_EXPORTER_OTLP_ENDPOINT"},
 	{"trace-sample-ratio", "TRACE_SAMPLE_RATIO"},
 	{"metrics-address", "METRICS_ADDRESS"},
+	{"migrate-on-start", "MIGRATE_ON_START"},
 	{"s3-endpoint", "S3_ENDPOINT"},
 	{"s3-access-key", "S3_ACCESS_KEY"},
 	{"s3-secret-key", "S3_SECRET_KEY"},
@@ -88,6 +99,12 @@ var serverBindings = []binding{
 var workerBindings = []binding{
 	{"prefetch", "WORKER_PREFETCH"},
 	{"max-retries", "WORKER_MAX_RETRIES"},
+}
+
+var migrateBindings = []binding{
+	{"d", "DATABASE_DSN"},
+	{"log-level", "LOG_LEVEL"},
+	{"wait", "MIGRATE_WAIT"},
 }
 
 // LoadServer parses args into a Server config. Precedence: flag, environment variable, default.
@@ -143,6 +160,25 @@ func LoadWorker(args []string) (Worker, error) {
 	return cfg, nil
 }
 
+// LoadMigrate parses args into a Migrate config. Precedence: flag, environment variable, default.
+func LoadMigrate(args []string) (Migrate, error) {
+	var cfg Migrate
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.StringVar(&cfg.DatabaseDSN, "d", "", "PostgreSQL DSN, required (env DATABASE_DSN)")
+	fs.StringVar(&cfg.LogLevel, "log-level", "info", "log level (env LOG_LEVEL)")
+	fs.DurationVar(&cfg.Wait, "wait", time.Minute, "how long to wait for the database to accept connections (env MIGRATE_WAIT)")
+	if err := parse(fs, args, migrateBindings); err != nil {
+		return Migrate{}, err
+	}
+	if cfg.DatabaseDSN == "" {
+		return Migrate{}, errors.New("database DSN is required (-d or DATABASE_DSN)")
+	}
+	if cfg.Wait <= 0 {
+		return Migrate{}, errors.New("wait must be positive")
+	}
+	return cfg, nil
+}
+
 func splitList(v string) []string {
 	var out []string
 	for _, item := range strings.Split(v, ",") {
@@ -160,6 +196,7 @@ func registerCommon(fs *flag.FlagSet, c *Common, metricsAddress string) {
 	fs.StringVar(&c.OTLPEndpoint, "otlp-endpoint", "", "OTLP/gRPC URL for traces, e.g. http://jaeger:4317; empty disables tracing (env OTEL_EXPORTER_OTLP_ENDPOINT)")
 	fs.Float64Var(&c.TraceSampleRatio, "trace-sample-ratio", 1, "share of new traces recorded, from 0 to 1 (env TRACE_SAMPLE_RATIO)")
 	fs.StringVar(&c.MetricsAddress, "metrics-address", metricsAddress, "listen address of the Prometheus /metrics endpoint (env METRICS_ADDRESS)")
+	fs.BoolVar(&c.MigrateOnStart, "migrate-on-start", true, "apply migrations at startup; false only checks the schema version (env MIGRATE_ON_START)")
 	fs.StringVar(&c.S3.Endpoint, "s3-endpoint", "", "S3 endpoint host:port, required (env S3_ENDPOINT)")
 	fs.StringVar(&c.S3.AccessKey, "s3-access-key", "", "S3 access key, required (env S3_ACCESS_KEY)")
 	fs.StringVar(&c.S3.SecretKey, "s3-secret-key", "", "S3 secret key, required (env S3_SECRET_KEY)")

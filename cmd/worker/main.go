@@ -70,7 +70,12 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 		return fmt.Errorf("database: %w", err)
 	}
 	defer repo.Close()
-	if err := repo.Migrate(); err != nil {
+	if cfg.MigrateOnStart {
+		err = repo.Migrate()
+	} else {
+		err = repo.CheckSchema(ctx)
+	}
+	if err != nil {
 		return err
 	}
 	store, err := s3.New(ctx, cfg.S3)

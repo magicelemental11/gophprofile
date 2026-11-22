@@ -18,7 +18,7 @@ var requiredArgs = []string{
 }
 
 func TestMain(m *testing.M) {
-	for _, bs := range [][]binding{commonBindings, serverBindings, workerBindings} {
+	for _, bs := range [][]binding{commonBindings, serverBindings, workerBindings, migrateBindings} {
 		for _, b := range bs {
 			_ = os.Unsetenv(b.env)
 		}
@@ -43,6 +43,44 @@ func TestLoadServerDefaults(t *testing.T) {
 	assert.InDelta(t, 1.0, cfg.TraceSampleRatio, 0)
 	assert.Equal(t, 5*time.Second, cfg.ShutdownDelay)
 	assert.Equal(t, 15*time.Second, cfg.ShutdownTimeout)
+	assert.True(t, cfg.MigrateOnStart)
+}
+
+func TestLoadMigrateOnStart(t *testing.T) {
+	t.Setenv("MIGRATE_ON_START", "false")
+	srv, err := LoadServer(requiredArgs)
+	require.NoError(t, err)
+	assert.False(t, srv.MigrateOnStart)
+
+	w, err := LoadWorker(append([]string{"-migrate-on-start=true"}, requiredArgs...))
+	require.NoError(t, err)
+	assert.True(t, w.MigrateOnStart)
+}
+
+func TestLoadMigrate(t *testing.T) {
+	cfg, err := LoadMigrate([]string{"-d", "postgres://flag/db"})
+	require.NoError(t, err)
+	assert.Equal(t, Migrate{DatabaseDSN: "postgres://flag/db", LogLevel: "info", Wait: time.Minute}, cfg)
+
+	t.Setenv("DATABASE_DSN", "postgres://env/db")
+	t.Setenv("MIGRATE_WAIT", "90s")
+	t.Setenv("LOG_LEVEL", "debug")
+	cfg, err = LoadMigrate([]string{"-wait", "5s"})
+	require.NoError(t, err)
+	assert.Equal(t, Migrate{DatabaseDSN: "postgres://env/db", LogLevel: "debug", Wait: 5 * time.Second}, cfg)
+}
+
+func TestLoadMigrateErrors(t *testing.T) {
+	for name, args := range map[string][]string{
+		"missing dsn":  nil,
+		"zero wait":    {"-d", "dsn", "-wait", "0s"},
+		"unknown flag": {"-d", "dsn", "-amqp", "u"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadMigrate(args)
+			assert.Error(t, err)
+		})
+	}
 }
 
 func TestLoadServerShutdown(t *testing.T) {
