@@ -150,10 +150,13 @@ func observe(ctx context.Context, o prometheus.Observer, d time.Duration) {
 	o.Observe(d.Seconds())
 }
 
-// Serve exposes h at /metrics on addr until ctx is done.
-func Serve(ctx context.Context, addr string, h http.Handler) error {
+// Serve exposes h at /metrics and the extra handlers, keyed by ServeMux pattern, on addr until ctx is done.
+func Serve(ctx context.Context, addr string, h http.Handler, extra map[string]http.Handler) error {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", h)
+	for pattern, eh := range extra {
+		mux.Handle(pattern, eh)
+	}
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {

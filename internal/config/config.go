@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // S3 holds the object storage settings.
@@ -44,6 +45,10 @@ type Server struct {
 	RateLimitRPS int
 	// UploadRateLimit limits uploads per minute from one IP; zero disables the limit.
 	UploadRateLimit int
+	// ShutdownDelay is how long the server keeps serving after a stop signal while readiness fails.
+	ShutdownDelay time.Duration
+	// ShutdownTimeout bounds draining of the requests in flight.
+	ShutdownTimeout time.Duration
 }
 
 // Worker holds the background worker settings.
@@ -76,6 +81,8 @@ var serverBindings = []binding{
 	{"cors-allowed-origins", "CORS_ALLOWED_ORIGINS"},
 	{"rate-limit-rps", "RATE_LIMIT_RPS"},
 	{"upload-rate-limit", "UPLOAD_RATE_LIMIT"},
+	{"shutdown-delay", "SHUTDOWN_DELAY"},
+	{"shutdown-timeout", "SHUTDOWN_TIMEOUT"},
 }
 
 var workerBindings = []binding{
@@ -97,6 +104,8 @@ func LoadServer(args []string) (Server, error) {
 	})
 	fs.IntVar(&cfg.RateLimitRPS, "rate-limit-rps", 100, "API requests per second from one IP, 0 disables (env RATE_LIMIT_RPS)")
 	fs.IntVar(&cfg.UploadRateLimit, "upload-rate-limit", 10, "uploads per minute from one IP, 0 disables (env UPLOAD_RATE_LIMIT)")
+	fs.DurationVar(&cfg.ShutdownDelay, "shutdown-delay", 5*time.Second, "time to keep serving after a stop signal with readiness failing (env SHUTDOWN_DELAY)")
+	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", 15*time.Second, "time to drain requests in flight on shutdown (env SHUTDOWN_TIMEOUT)")
 	if err := parse(fs, args, append(serverBindings, commonBindings...)); err != nil {
 		return Server{}, err
 	}
@@ -108,6 +117,9 @@ func LoadServer(args []string) (Server, error) {
 	}
 	if cfg.RateLimitRPS < 0 || cfg.UploadRateLimit < 0 {
 		return Server{}, errors.New("rate limits must not be negative")
+	}
+	if cfg.ShutdownDelay < 0 || cfg.ShutdownTimeout <= 0 {
+		return Server{}, errors.New("shutdown delay must not be negative and shutdown timeout must be positive")
 	}
 	return cfg, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -199,10 +200,28 @@ func TestMetricNamesFollowConventions(t *testing.T) {
 }
 
 func TestServe(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, "127.0.0.1:0", New().Handler()) }()
-	time.Sleep(50 * time.Millisecond)
+	livez := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	go func() { done <- Serve(ctx, addr, New().Handler(), map[string]http.Handler{"GET /livez": livez}) }()
+
+	get := func(path string) int {
+		resp, err := http.Get("http://" + addr + path)
+		if err != nil {
+			return 0
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	require.Eventually(t, func() bool { return get("/metrics") == http.StatusOK }, 5*time.Second, 10*time.Millisecond)
+	assert.Equal(t, http.StatusNoContent, get("/livez"))
+	assert.Equal(t, http.StatusNotFound, get("/readyz"))
+
 	cancel()
 	select {
 	case err := <-done:

@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/magicelemental11/gophprofile/internal/domain"
+	"github.com/magicelemental11/gophprofile/internal/health"
 )
 
 func TestUnknownRoute(t *testing.T) {
@@ -73,4 +76,36 @@ func TestRequestMetrics(t *testing.T) {
 		{http.MethodGet, "/api/v1/avatars/{id}/metadata", http.StatusNotFound},
 		{http.MethodGet, "unmatched", http.StatusNotFound},
 	}, obs.finished)
+}
+
+type failingPinger struct{}
+
+func (failingPinger) Ping(context.Context) error { return errors.New("connection refused") }
+
+func TestProbes(t *testing.T) {
+	var buf bytes.Buffer
+	obs := &fakeObserver{}
+	var stopping atomic.Bool
+	h := NewRouter(Deps{
+		Logger:   slog.New(slog.NewJSONHandler(&buf, nil)),
+		Metrics:  obs,
+		Health:   map[string]health.Pinger{"storage": failingPinger{}},
+		Stopping: &stopping,
+		Security: Security{RateLimitRPS: 1},
+	})
+	get := func(path string) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		return rec.Code
+	}
+
+	assert.Equal(t, http.StatusOK, get("/livez"))
+	assert.Equal(t, http.StatusOK, get("/livez"))
+	assert.Equal(t, http.StatusServiceUnavailable, get("/readyz"))
+	stopping.Store(true)
+	assert.Equal(t, http.StatusServiceUnavailable, get("/readyz"))
+
+	assert.Zero(t, obs.started)
+	assert.Empty(t, obs.finished)
+	assert.NotContains(t, buf.String(), `"msg":"request"`)
 }

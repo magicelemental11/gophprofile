@@ -10,12 +10,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/magicelemental11/gophprofile/internal/broker/rabbitmq"
 	"github.com/magicelemental11/gophprofile/internal/config"
 	"github.com/magicelemental11/gophprofile/internal/handlers"
+	"github.com/magicelemental11/gophprofile/internal/health"
 	"github.com/magicelemental11/gophprofile/internal/logger"
 	"github.com/magicelemental11/gophprofile/internal/metrics"
 	"github.com/magicelemental11/gophprofile/internal/repository/postgres"
@@ -26,8 +28,9 @@ import (
 
 const (
 	serviceName     = "gophprofile-server"
-	shutdownTimeout = 10 * time.Second
 	flushTimeout    = 5 * time.Second
+	ioTimeout       = 2 * time.Minute
+	idleTimeout     = 2 * time.Minute
 	statsTimeout    = 2 * time.Second
 	storageTopUsers = 10
 	relayInterval   = time.Second
@@ -96,12 +99,12 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	metricsCtx, stopMetrics := context.WithCancel(ctx)
+	metricsCtx, stopMetrics := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopMetrics()
 	metricsErr := make(chan error, 1)
-	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler()) }()
+	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler(), nil) }()
 
-	relayCtx, stopRelay := context.WithCancel(ctx)
+	relayCtx, stopRelay := context.WithCancel(context.WithoutCancel(ctx))
 	relayDone := make(chan struct{})
 	go func() {
 		service.NewRelay(repo, broker, lg, relayInterval).Run(relayCtx)
@@ -112,13 +115,15 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 		<-relayDone
 	}()
 
+	var stopping atomic.Bool
 	router := handlers.NewRouter(handlers.Deps{
-		Logger:  lg,
-		Metrics: m,
-		Uploads: m,
-		Health:  map[string]handlers.Pinger{"database": repo, "storage": store, "broker": broker},
-		Avatars: service.NewAvatarService(repo, store, m, lg, cfg.MaxUploadSize),
-		Web:     web,
+		Logger:   lg,
+		Metrics:  m,
+		Uploads:  m,
+		Health:   map[string]health.Pinger{"database": repo, "storage": store, "broker": broker},
+		Stopping: &stopping,
+		Avatars:  service.NewAvatarService(repo, store, m, lg, cfg.MaxUploadSize),
+		Web:      web,
 		Security: handlers.Security{
 			CORSAllowedOrigins: cfg.CORSAllowedOrigins,
 			RateLimitRPS:       cfg.RateLimitRPS,
@@ -129,6 +134,9 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 		Addr:              cfg.Address,
 		Handler:           router,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       ioTimeout,
+		WriteTimeout:      ioTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 	closed := broker.NotifyClose()
 	errCh := make(chan error, 1)
@@ -148,8 +156,14 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 		}
 	case <-ctx.Done():
 	}
-	lg.InfoContext(ctx, "shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	stopping.Store(true)
+	if runErr == nil {
+		lg.InfoContext(ctx, "shutting down", slog.Duration("delay", cfg.ShutdownDelay))
+		time.Sleep(cfg.ShutdownDelay)
+	} else {
+		lg.InfoContext(ctx, "shutting down")
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		return fmt.Errorf("shutdown: %w", err)

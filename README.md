@@ -28,7 +28,8 @@
 
 - `domain` — сущность аватара, статусы, размеры и форматы, события, ошибки. Без зависимостей.
 - `service` — сценарии: загрузка, выдача (в том числе конвертация и ресайз на лету), удаление, обработка событий воркером. Работает через интерфейсы из `service/ports.go`.
-- `handlers` — REST API, веб-интерфейс, `/health`, middleware безопасности.
+- `handlers` — REST API, веб-интерфейс, middleware безопасности.
+- `health` — `/health` (зависимости), `/livez` (процесс жив) и `/readyz` (зависимости и признак остановки); у воркера `/livez` и `/readyz` на порту метрик.
 - `repository/postgres`, `storage/s3`, `broker/rabbitmq` — адаптеры к PostgreSQL (pgx, миграции golang-migrate встроены в бинарник), MinIO (minio-go) и RabbitMQ (amqp091-go).
 - `imaging` — определение формата по magic bytes, декодирование, ресайз, кодирование JPEG/PNG/WebP.
 - `worker` — разбор сообщений, повторные попытки с экспоненциальным backoff, отправка в DLQ.
@@ -233,6 +234,8 @@ make run-worker
 | `CORS_ALLOWED_ORIGINS` | `-cors-allowed-origins` | пусто | server |
 | `RATE_LIMIT_RPS` | `-rate-limit-rps` | `100` | server |
 | `UPLOAD_RATE_LIMIT` | `-upload-rate-limit` | `10` | server |
+| `SHUTDOWN_DELAY` | `-shutdown-delay` | `5s` — после SIGTERM `/readyz` отдаёт 503, сервер ещё принимает запросы | server |
+| `SHUTDOWN_TIMEOUT` | `-shutdown-timeout` | `15s` — на завершение запросов в работе | server |
 | `WORKER_PREFETCH` | `-prefetch` | `10` | worker |
 | `WORKER_MAX_RETRIES` | `-max-retries` | `5` | worker |
 

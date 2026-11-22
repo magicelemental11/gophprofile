@@ -6,6 +6,7 @@ x-app: &app
       VERSION: ${VERSION:-dev}
   image: gophprofile:latest
   restart: unless-stopped
+  stop_grace_period: 30s
   environment:
     DATABASE_DSN: postgres://${POSTGRES_USER:?set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-gophprofile}?sslmode=disable
     AMQP_URL: amqp://${RABBITMQ_USER:?set RABBITMQ_USER in .env}:${RABBITMQ_PASSWORD:?set RABBITMQ_PASSWORD in .env}@rabbitmq:5672/

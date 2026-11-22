@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,11 +17,14 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/magicelemental11/gophprofile/internal/domain"
+	"github.com/magicelemental11/gophprofile/internal/health"
 )
 
 const (
 	requestTimeout = 30 * time.Second
 	unmatchedRoute = "unmatched"
+	livezPath      = "/livez"
+	readyzPath     = "/readyz"
 )
 
 // RequestObserver records served requests for monitoring.
@@ -34,12 +38,14 @@ type UploadObserver interface {
 	ObserveUpload(ctx context.Context, outcome domain.Outcome, d time.Duration)
 }
 
-// Deps holds what the router needs to serve requests; Metrics and Uploads may be nil.
+// Deps holds what the router needs to serve requests; Metrics, Uploads and Stopping may be nil.
 type Deps struct {
-	Logger   *slog.Logger
-	Metrics  RequestObserver
-	Uploads  UploadObserver
-	Health   map[string]Pinger
+	Logger  *slog.Logger
+	Metrics RequestObserver
+	Uploads UploadObserver
+	Health  map[string]health.Pinger
+	// Stopping makes /readyz report 503 once set, so the pod leaves the load balancer before shutdown.
+	Stopping *atomic.Bool
 	Avatars  AvatarService
 	Web      *Web
 	Security Security
@@ -60,7 +66,9 @@ func NewRouter(d Deps) http.Handler {
 		corsHandler(d.Security.CORSAllowedOrigins),
 	)
 
-	r.Get("/health", health(d.Logger, d.Health, healthTimeout))
+	r.Get("/health", health.Handler(d.Logger, d.Health, health.Timeout))
+	r.Get(livezPath, health.Live())
+	r.Get(readyzPath, health.Ready(d.Logger, d.Health, health.Timeout, d.Stopping))
 
 	uploads := d.Uploads
 	if uploads == nil {
@@ -88,7 +96,11 @@ func NewRouter(d Deps) http.Handler {
 }
 
 func traced(r *http.Request) bool {
-	return r.URL.Path != "/health" && !strings.HasPrefix(r.URL.Path, "/web/static/")
+	return r.URL.Path != "/health" && !isProbe(r) && !strings.HasPrefix(r.URL.Path, "/web/static/")
+}
+
+func isProbe(r *http.Request) bool {
+	return r.URL.Path == livezPath || r.URL.Path == readyzPath
 }
 
 func traceRequests(next http.Handler) http.Handler {
@@ -114,6 +126,10 @@ func observeRequests(log *slog.Logger, obs RequestObserver) func(http.Handler) h
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isProbe(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			start := time.Now()
 			obs.RequestStarted()

@@ -148,3 +148,46 @@ func TestTraceContinuesThroughBroker(t *testing.T) {
 	assert.Equal(t, publish.SpanContext().SpanID(), process.Parent().SpanID())
 	assert.Equal(t, domain.RoutingDeleted, telemetrytest.Attrs(process)["messaging.rabbitmq.destination.routing_key"].AsString())
 }
+
+func TestInterruptedMessageIsRequeued(t *testing.T) {
+	b, err := Dial(testURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consume(ctx, QueueDeletion, 1, func(ctx context.Context, _ Message) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+
+	ev := domain.Event{ID: uuid.NewString(), RoutingKey: domain.RoutingDeleted, Payload: []byte(`{"avatar_id":"a4"}`)}
+	require.NoError(t, b.Publish(context.Background(), ev))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not delivered")
+	}
+	cancel()
+	require.NoError(t, <-done)
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan Message, 1)
+	go func() {
+		_ = b.Consume(ctx, QueueDeletion, 1, func(_ context.Context, m Message) error {
+			got <- m
+			return nil
+		})
+	}()
+	select {
+	case m := <-got:
+		assert.Equal(t, ev.ID, m.ID)
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not requeued")
+	}
+}

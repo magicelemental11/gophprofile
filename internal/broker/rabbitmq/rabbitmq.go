@@ -28,7 +28,10 @@ const (
 	QueueDead       = "avatars.dlq"
 )
 
-const confirmTimeout = 5 * time.Second
+const (
+	confirmTimeout = 5 * time.Second
+	drainTimeout   = 20 * time.Second
+)
 
 // Message is a delivered event; ID is the message id set by Publish and used for deduplication.
 type Message struct {
@@ -37,7 +40,8 @@ type Message struct {
 	Body       []byte
 }
 
-// Handler processes one message; an error sends it to the dead-letter queue.
+// Handler processes one message; an error sends it to the dead-letter queue, except an error
+// wrapping context.Canceled after ctx is done, which puts the message back to the queue.
 type Handler func(ctx context.Context, m Message) error
 
 // Broker holds one connection and a confirming publishing channel.
@@ -164,8 +168,9 @@ func (b *Broker) publish(ctx context.Context, ev domain.Event) error {
 }
 
 // Consume handles messages from queue with up to prefetch concurrent handlers until ctx is done.
-// Handled messages are acked, failed ones are rejected to the dead-letter queue. Messages in
-// flight when ctx is canceled are finished before Consume returns. Each message is handled in a
+// Handled messages are acked, failed ones are rejected to the dead-letter queue. When ctx is
+// canceled the consumer stops taking messages and the handlers, whose ctx is canceled too, get
+// a bounded time to finish; unacked messages return to the queue. Each message is handled in a
 // span continuing the trace from its headers.
 func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Handler) error {
 	ch, err := b.conn.Channel()
@@ -182,27 +187,37 @@ func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Hand
 		return fmt.Errorf("consume %s: %w", queue, err)
 	}
 
-	go func() {
-		<-ctx.Done()
-		_ = ch.Cancel(tag, false)
-	}()
-
-	handlerCtx := context.WithoutCancel(ctx)
 	var wg sync.WaitGroup
 	for range prefetch {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for d := range deliveries {
-				handle(handlerCtx, queue, d, h)
+				handle(ctx, queue, d, h)
 			}
-		}()
+		})
 	}
-	wg.Wait()
-	if ctx.Err() == nil {
-		return fmt.Errorf("consume %s: delivery channel closed", queue)
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		if ctx.Err() == nil {
+			return fmt.Errorf("consume %s: delivery channel closed", queue)
+		}
+		return nil
+	case <-ctx.Done():
 	}
-	return nil
+	_ = ch.Cancel(tag, false)
+	timer := time.NewTimer(drainTimeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("consume %s: handlers did not finish in %s", queue, drainTimeout)
+	}
 }
 
 func handle(ctx context.Context, queue string, d amqp.Delivery, h Handler) {
@@ -214,11 +229,15 @@ func handle(ctx context.Context, queue string, d amqp.Delivery, h Handler) {
 			semconv.MessagingOperationTypeProcess,
 		)...))
 	err := h(ctx, Message{ID: d.MessageId, RoutingKey: d.RoutingKey, Body: d.Body})
-	if err != nil {
+	switch {
+	case err == nil:
+		_ = d.Ack(false)
+	case ctx.Err() != nil && errors.Is(err, context.Canceled):
+		span.SetAttributes(attribute.Bool("messaging.rabbitmq.requeued", true))
+		_ = d.Nack(false, true)
+	default:
 		span.SetAttributes(attribute.Bool("messaging.rabbitmq.dead_lettered", true))
 		_ = d.Nack(false, false)
-	} else {
-		_ = d.Ack(false)
 	}
 	telemetry.End(span, err, nil)
 }

@@ -7,13 +7,16 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/magicelemental11/gophprofile/internal/broker/rabbitmq"
 	"github.com/magicelemental11/gophprofile/internal/config"
+	"github.com/magicelemental11/gophprofile/internal/health"
 	"github.com/magicelemental11/gophprofile/internal/logger"
 	"github.com/magicelemental11/gophprofile/internal/metrics"
 	"github.com/magicelemental11/gophprofile/internal/repository/postgres"
@@ -84,10 +87,16 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	if err := m.Register(metrics.NewPoolCollector(func() metrics.PoolStat { return repo.PoolStat() })); err != nil {
 		return err
 	}
-	metricsCtx, stopMetrics := context.WithCancel(ctx)
+	var stopping atomic.Bool
+	checks := map[string]health.Pinger{"database": repo, "storage": store, "broker": broker}
+	probes := map[string]http.Handler{
+		"GET /livez":  health.Live(),
+		"GET /readyz": health.Ready(lg, checks, health.Timeout, &stopping),
+	}
+	metricsCtx, stopMetrics := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopMetrics()
 	metricsErr := make(chan error, 1)
-	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler()) }()
+	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler(), probes) }()
 
 	w := worker.New(service.NewProcessor(repo, store, lg), m, lg, cfg.MaxRetries)
 	handle := func(ctx context.Context, m rabbitmq.Message) error {
@@ -116,6 +125,8 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 		queues = queues[1:]
 	case runErr = <-metricsErr:
 	}
+	stopping.Store(true)
+	lg.InfoContext(ctx, "stopping consumers")
 	cancel()
 	for range queues {
 		if err := <-errCh; err != nil && runErr == nil {

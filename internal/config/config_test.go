@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,6 +41,17 @@ func TestLoadServerDefaults(t *testing.T) {
 	assert.Equal(t, 100, cfg.RateLimitRPS)
 	assert.Equal(t, 10, cfg.UploadRateLimit)
 	assert.InDelta(t, 1.0, cfg.TraceSampleRatio, 0)
+	assert.Equal(t, 5*time.Second, cfg.ShutdownDelay)
+	assert.Equal(t, 15*time.Second, cfg.ShutdownTimeout)
+}
+
+func TestLoadServerShutdown(t *testing.T) {
+	t.Setenv("SHUTDOWN_DELAY", "0s")
+	t.Setenv("SHUTDOWN_TIMEOUT", "1m")
+	cfg, err := LoadServer(append([]string{"-shutdown-timeout", "20s"}, requiredArgs...))
+	require.NoError(t, err)
+	assert.Zero(t, cfg.ShutdownDelay)
+	assert.Equal(t, 20*time.Second, cfg.ShutdownTimeout)
 }
 
 func TestLoadServerSecurity(t *testing.T) {
@@ -94,6 +106,9 @@ func TestLoadServerErrors(t *testing.T) {
 		"ratio above":  {args: append([]string{"-trace-sample-ratio", "1.5"}, requiredArgs...)},
 		"ratio env":    {args: requiredArgs, env: map[string]string{"TRACE_SAMPLE_RATIO": "-0.1"}},
 		"ratio nan":    {args: append([]string{"-trace-sample-ratio", "NaN"}, requiredArgs...)},
+		"neg delay":    {args: append([]string{"-shutdown-delay", "-1s"}, requiredArgs...)},
+		"zero timeout": {args: requiredArgs, env: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}},
+		"bad duration": {args: requiredArgs, env: map[string]string{"SHUTDOWN_DELAY": "5"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
