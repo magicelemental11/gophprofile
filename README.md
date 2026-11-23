@@ -60,6 +60,8 @@ docker compose up --build -d   # или make up
 
 Поднимаются server (`http://localhost:8080`), worker, PostgreSQL, RabbitMQ (management — `http://localhost:15672`) и MinIO (консоль — `http://localhost:9001`). Server и worker собираются в один образ из `docker/Dockerfile`. При потере соединения с RabbitMQ оба процесса завершаются, и Compose перезапускает их. Логи — `make logs`, остановка — `make down`. Вместе с сервисом поднимается стек наблюдаемости, см. [Наблюдаемость](#наблюдаемость).
 
+Образ один для server, worker и migrate, работает от UID/GID 10001 и не пишет на диск, поэтому запускается с `--read-only`. `make k8s-image` собирает `gophprofile:<версия>`, в Rancher Desktop с dockerd (moby) он сразу виден кластеру; в режиме containerd — `nerdctl --namespace k8s.io build -f docker/Dockerfile --build-arg VERSION=<версия> -t gophprofile:<версия> .`. CI собирает образ на каждый PR и публикует в `ghcr.io/magicelemental11/gophprofile` с тегами `<sha>` (push в `main`) и `<tag>` (теги `v*`).
+
 MinIO запускается из образа `pgsty/minio` — официальные образы MinIO больше не публикуются.
 
 ## Наблюдаемость

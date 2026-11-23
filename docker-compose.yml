@@ -4,6 +4,7 @@ x-app: &app
     dockerfile: docker/Dockerfile
     args:
       VERSION: ${VERSION:-dev}
+      REVISION: ${REVISION:-unknown}
   image: gophprofile:latest
   restart: unless-stopped
   stop_grace_period: 30s

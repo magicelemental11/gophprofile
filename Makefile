@@ -5,9 +5,11 @@ endif
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 export VERSION
+REVISION ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+export REVISION
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: env build run-server run-worker migrate docker-build up up-deps down logs test test-integration test-alerts cover lint load clean
+.PHONY: env build run-server run-worker migrate docker-build k8s-image up up-deps down logs test test-integration test-alerts cover lint load clean
 
 env:
 	@test ! -e .env || { echo ".env already exists" >&2; exit 1; }
@@ -30,6 +32,9 @@ migrate:
 
 docker-build:
 	docker compose build
+
+k8s-image:
+	docker build -f docker/Dockerfile --build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) -t gophprofile:$(VERSION) .
 
 up:
 	docker compose up -d --build
