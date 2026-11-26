@@ -1,0 +1,94 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $clients := .Values.networkPolicy.clients -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "deps.fullname" . }}-default-deny
+  labels:
+    {{- include "deps.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- if .Values.postgres.enabled }}
+{{- $ctx := dict "root" . "component" "postgres" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "deps.fullname" . }}-postgres
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "deps.selectorLabels" $ctx | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- include "deps.clientPeer" (dict "root" . "components" $clients.postgres) | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}
+{{- if .Values.rabbitmq.enabled }}
+{{- $ctx := dict "root" . "component" "rabbitmq" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "deps.fullname" . }}-rabbitmq
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "deps.selectorLabels" $ctx | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- include "deps.clientPeer" (dict "root" . "components" $clients.rabbitmq) | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 5672
+    - from:
+        {{- include "deps.monitoringPeer" . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 15692
+{{- end }}
+{{- if .Values.minio.enabled }}
+{{- $ctx := dict "root" . "component" "minio" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "deps.fullname" . }}-minio
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "deps.selectorLabels" $ctx | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- include "deps.clientPeer" (dict "root" . "components" $clients.minio) | nindent 8 }}
+        {{- include "deps.monitoringPeer" . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: 9000
+{{- end }}
+{{- end }}

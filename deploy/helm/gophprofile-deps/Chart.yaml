@@ -1,0 +1,6 @@
+apiVersion: v2
+name: gophprofile-deps
+description: PostgreSQL, RabbitMQ and MinIO for running GophProfile in a dev cluster.
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

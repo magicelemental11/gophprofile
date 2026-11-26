@@ -1,0 +1,49 @@
+{{- if .Values.metrics.serviceMonitor.enabled }}
+{{- if .Values.rabbitmq.enabled }}
+{{- $ctx := dict "root" . "component" "rabbitmq" }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "deps.fullname" . }}-rabbitmq
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "deps.selectorLabels" $ctx | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+{{- end }}
+{{- if .Values.minio.enabled }}
+{{- $ctx := dict "root" . "component" "minio" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "deps.fullname" . }}-minio
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+    {{- with .Values.metrics.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "deps.selectorLabels" $ctx | nindent 6 }}
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: DoesNotExist
+  endpoints:
+    - port: api
+      path: /minio/v2/metrics/cluster
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+{{- end }}
+{{- end }}

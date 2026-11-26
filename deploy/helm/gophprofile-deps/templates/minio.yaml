@@ -1,0 +1,120 @@
+{{- if .Values.minio.enabled }}
+{{- $ctx := dict "root" . "component" "minio" -}}
+{{- $name := printf "%s-minio" (include "deps.fullname" .) -}}
+{{- with .Values.minio }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-headless
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+    app.kubernetes.io/component: headless
+spec:
+  clusterIP: None
+  selector:
+    {{- include "deps.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: api
+      port: 9000
+      targetPort: api
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "deps.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: api
+      port: 9000
+      targetPort: api
+    - name: console
+      port: 9001
+      targetPort: console
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "deps.componentLabels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-headless
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "deps.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "deps.componentLabels" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml $.Values.podSecurityContext | nindent 8 }}
+        runAsUser: {{ .runAsUser }}
+        runAsGroup: {{ .runAsGroup }}
+        fsGroup: {{ .runAsGroup }}
+      containers:
+        - name: minio
+          image: {{ .image }}
+          imagePullPolicy: {{ .imagePullPolicy }}
+          args: [server, /data, --console-address, ":9001", --certs-dir, /tmp/certs]
+          securityContext:
+            {{- toYaml $.Values.containerSecurityContext | nindent 12 }}
+          env:
+            - name: MINIO_ROOT_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "deps.secretName" $ }}
+                  key: minio-root-user
+            - name: MINIO_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "deps.secretName" $ }}
+                  key: minio-root-password
+            - name: MINIO_PROMETHEUS_AUTH_TYPE
+              value: public
+            - name: HOME
+              value: /tmp
+          ports:
+            - name: api
+              containerPort: 9000
+            - name: console
+              containerPort: 9001
+          startupProbe:
+            httpGet:
+              path: /minio/health/live
+              port: api
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /minio/health/ready
+              port: api
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /minio/health/live
+              port: api
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+  {{- include "deps.pvc" (dict "root" $ "size" .storage) | nindent 2 }}
+{{- end }}
+{{- end }}

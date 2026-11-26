@@ -71,7 +71,7 @@ k8s-image:
 	fi
 
 k8s-deps: k8s-namespace
-	$(HELM_INSTALL) gophprofile-deps deploy/helm/gophprofile-deps --namespace gophprofile
+	$(HELM_INSTALL) gophprofile-deps deploy/helm/gophprofile-deps --namespace gophprofile-deps
 
 k8s-deploy: k8s-namespace
 	$(HELM_INSTALL) gophprofile deploy/helm/gophprofile --namespace gophprofile \
@@ -86,10 +86,11 @@ k8s-up: k8s-ingress k8s-metrics k8s-monitoring k8s-image k8s-deps k8s-deploy
 
 k8s-down: k8s-check
 	-$(HELM) uninstall gophprofile --namespace gophprofile --wait --timeout 10m
-	-$(HELM) uninstall gophprofile-deps --namespace gophprofile --wait --timeout 10m
+	-$(HELM) uninstall gophprofile-deps --namespace gophprofile-deps --wait --timeout 10m
 
 k8s-status: k8s-check
 	$(KUBECTL) get pods,svc,ingress,hpa,pvc --namespace gophprofile
+	$(KUBECTL) get pods,svc,pvc --namespace gophprofile-deps
 	$(KUBECTL) get svc --namespace ingress-nginx
 
 up:

@@ -78,15 +78,39 @@ make k8s-down     # удалить релизы приложения и зави
 |---|---|
 | `k8s-ingress` | ingress-nginx 4.15.1 в namespace `ingress-nginx` (`deploy/k8s/ingress-nginx-values.yaml`): Service типа LoadBalancer на `localhost:80/443`, `externalTrafficPolicy: Local`, snippet-аннотации запрещены, метрики контроллера включены |
 | `k8s-metrics` | metrics-server 3.14.0 в `kube-system` — нужен HPA, в Docker Desktop его нет |
-| `k8s-namespace` | namespace `gophprofile` с Pod Security Admission `restricted` (`deploy/k8s/namespace.yaml`) |
+| `k8s-namespace` | namespace `gophprofile` и `gophprofile-deps` с Pod Security Admission `restricted` (`deploy/k8s/namespace.yaml`) |
 | `k8s-image` | собирает `gophprofile:<версия>` и загружает его в узел кластера (`ctr images import`): кластер Docker Desktop в режиме kind не видит образы из классического хранилища Docker |
-| `k8s-deps` | PostgreSQL, RabbitMQ и MinIO чартом `deploy/helm/gophprofile-deps` |
+| `k8s-deps` | PostgreSQL, RabbitMQ и MinIO чартом `deploy/helm/gophprofile-deps` в namespace `gophprofile-deps` |
 | `k8s-deploy` | приложение чартом `deploy/helm/gophprofile` с `values-dev.yaml` |
 | `k8s-monitoring` | kube-prometheus-stack 93.9.0 в namespace `monitoring` |
 
 Цели, которые обращаются к кластеру, проверяют текущий kube-контекст и падают, если он не `docker-desktop`, чтобы не задеплоить в чужой кластер. Для другого кластера переключите контекст (`kubectl config use-context <контекст>`) и передайте `KUBE_CONTEXT=<контекст>`. `k8s-image` без контейнера узла `desktop-control-plane` только собирает образ и предупреждает, что не загрузил его в кластер. После `make k8s-ingress` `curl http://gophprofile.localhost/` отвечает 404 от nginx — контроллер работает, Ingress приложения ещё не создан.
 
 Проект ingress-nginx закрыт в марте 2026 года, 4.15.1 — его последний чарт. Он оставлен, потому что ТЗ задаёт аннотации `nginx.ingress.kubernetes.io/*`.
+
+### Зависимости в кластере
+
+Чарт `deploy/helm/gophprofile-deps` поднимает для dev-окружения те же PostgreSQL 17, RabbitMQ 4 (management и `rabbitmq_prometheus`) и MinIO, что и Compose: у каждого StatefulSet с PVC (StorageClass `standard`), headless Service и обычный Service. Каждый компонент выключается флагом `postgres.enabled`, `rabbitmq.enabled`, `minio.enabled` — например, когда в продакшене БД и брокер внешние. Зависимости живут в отдельном релизе и namespace, потому что Job миграций приложения — хук `pre-install`, и Postgres из того же релиза к его запуску ещё не существовал бы.
+
+| Сервис | Адрес в кластере | Порты |
+|---|---|---|
+| PostgreSQL | `gophprofile-deps-postgres.gophprofile-deps:5432` | база `gophprofile` |
+| RabbitMQ | `gophprofile-deps-rabbitmq.gophprofile-deps:5672` | 15672 — management, 15692 — метрики |
+| MinIO | `gophprofile-deps-minio.gophprofile-deps:9000` | 9001 — консоль, метрики на `/minio/v2/metrics/cluster` |
+
+Учётные данные — Secret `gophprofile-deps` с ключами `postgres-user`, `postgres-password`, `rabbitmq-user`, `rabbitmq-password`, `minio-root-user`, `minio-root-password`. Пароли чарт генерирует при первой установке, при `helm upgrade` берёт существующие из Secret, а явные `--set auth.postgresPassword=...` и т. п. имеют приоритет. Secret помечен `helm.sh/resource-policy: keep` и, как и PVC, переживает `helm uninstall`: данные в томах инициализированы этими паролями. Чтобы начать с чистого листа, удалите namespace: `kubectl delete namespace gophprofile-deps`.
+
+Все поды работают non-root под PSA `restricted`, с `readOnlyRootFilesystem` и записью только в тома: postgres — UID 70, rabbitmq — 100 (пользователи alpine-образов), MinIO — 1000. Тома local-path принадлежат root, поэтому `PGDATA` — подкаталог тома: каталог данных создаёт сам postgres.
+
+NetworkPolicy запрещают весь входящий и исходящий трафик подов зависимостей, кроме DNS и явных разрешений: Postgres 5432 — от подов server, worker и migrate, RabbitMQ 5672 и MinIO 9000 — от server и worker из namespace `gophprofile` (метки `app.kubernetes.io/name: gophprofile` и `app.kubernetes.io/component`); RabbitMQ 15692 и MinIO 9000 — из namespace `monitoring` (у MinIO метрики на том же порту, что и S3 API). Management UI RabbitMQ и консоль MinIO снаружи закрыты, они доступны только через `kubectl port-forward`, который NetworkPolicy не затрагивает:
+
+```sh
+kubectl -n gophprofile-deps port-forward svc/gophprofile-deps-rabbitmq 15672   # http://localhost:15672
+kubectl -n gophprofile-deps port-forward svc/gophprofile-deps-minio 9001        # http://localhost:9001
+kubectl -n gophprofile-deps get secret gophprofile-deps -o jsonpath='{.data.rabbitmq-password}' | base64 -d
+```
+
+ServiceMonitor для RabbitMQ и MinIO включаются `--set metrics.serviceMonitor.enabled=true`, когда в кластере есть CRD kube-prometheus-stack.
 
 ## Наблюдаемость
 
