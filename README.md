@@ -60,9 +60,33 @@ docker compose up --build -d   # или make up
 
 Поднимаются server (`http://localhost:8080`), worker, PostgreSQL, RabbitMQ (management — `http://localhost:15672`) и MinIO (консоль — `http://localhost:9001`). Server и worker собираются в один образ из `docker/Dockerfile`. При потере соединения с RabbitMQ оба процесса завершаются, и Compose перезапускает их. Логи — `make logs`, остановка — `make down`. Вместе с сервисом поднимается стек наблюдаемости, см. [Наблюдаемость](#наблюдаемость).
 
-Образ один для server, worker и migrate, работает от UID/GID 10001 и не пишет на диск, поэтому запускается с `--read-only`. `make k8s-image` собирает `gophprofile:<версия>`, в Rancher Desktop с dockerd (moby) он сразу виден кластеру; в режиме containerd — `nerdctl --namespace k8s.io build -f docker/Dockerfile --build-arg VERSION=<версия> -t gophprofile:<версия> .`. CI собирает образ на каждый PR и публикует в `ghcr.io/magicelemental11/gophprofile` с тегами `<sha>` (push в `main`) и `<tag>` (теги `v*`).
+Образ один для server, worker и migrate, работает от UID/GID 10001 и не пишет на диск, поэтому запускается с `--read-only`. CI собирает образ на каждый PR и публикует в `ghcr.io/magicelemental11/gophprofile` с тегами `<sha>` (push в `main`) и `<tag>` (теги `v*`).
 
 MinIO запускается из образа `pgsty/minio` — официальные образы MinIO больше не публикуются.
+
+## Запуск в Kubernetes
+
+Локальный кластер — Kubernetes из Docker Desktop (4.90, Kubernetes 1.36.1, режим kind, один узел): Settings → Kubernetes → Enable Kubernetes. Docker Desktop нужно дать не меньше 4 CPU и 8 ГБ памяти (Settings → Resources): kube-prometheus-stack прожорлив. Нужны `kubectl` и `helm`. В кластере уже есть StorageClass `standard` и сеть kindnet, которая применяет NetworkPolicy; pod CIDR — `10.244.0.0/16`. LoadBalancer-сервисы Docker Desktop отдаёт на `localhost`, а `gophprofile.localhost` резолвится в 127.0.0.1 без правки `/etc/hosts`.
+
+```sh
+make k8s-up       # всё по порядку
+make k8s-status   # поды, сервисы, ingress, HPA, PVC
+make k8s-down     # удалить релизы приложения и зависимостей
+```
+
+| Цель | Что делает |
+|---|---|
+| `k8s-ingress` | ingress-nginx 4.15.1 в namespace `ingress-nginx` (`deploy/k8s/ingress-nginx-values.yaml`): Service типа LoadBalancer на `localhost:80/443`, `externalTrafficPolicy: Local`, snippet-аннотации запрещены, метрики контроллера включены |
+| `k8s-metrics` | metrics-server 3.14.0 в `kube-system` — нужен HPA, в Docker Desktop его нет |
+| `k8s-namespace` | namespace `gophprofile` с Pod Security Admission `restricted` (`deploy/k8s/namespace.yaml`) |
+| `k8s-image` | собирает `gophprofile:<версия>` и загружает его в узел кластера (`ctr images import`): кластер Docker Desktop в режиме kind не видит образы из классического хранилища Docker |
+| `k8s-deps` | PostgreSQL, RabbitMQ и MinIO чартом `deploy/helm/gophprofile-deps` |
+| `k8s-deploy` | приложение чартом `deploy/helm/gophprofile` с `values-dev.yaml` |
+| `k8s-monitoring` | kube-prometheus-stack 93.9.0 в namespace `monitoring` |
+
+Цели, которые обращаются к кластеру, проверяют текущий kube-контекст и падают, если он не `docker-desktop`, чтобы не задеплоить в чужой кластер. Для другого кластера переключите контекст (`kubectl config use-context <контекст>`) и передайте `KUBE_CONTEXT=<контекст>`. `k8s-image` без контейнера узла `desktop-control-plane` только собирает образ и предупреждает, что не загрузил его в кластер. После `make k8s-ingress` `curl http://gophprofile.localhost/` отвечает 404 от nginx — контроллер работает, Ingress приложения ещё не создан.
+
+Проект ingress-nginx закрыт в марте 2026 года, 4.15.1 — его последний чарт. Он оставлен, потому что ТЗ задаёт аннотации `nginx.ingress.kubernetes.io/*`.
 
 ## Наблюдаемость
 

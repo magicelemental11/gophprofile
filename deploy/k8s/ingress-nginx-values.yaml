@@ -1,0 +1,9 @@
+controller:
+  allowSnippetAnnotations: false
+  ingressClassResource:
+    default: true
+  service:
+    type: LoadBalancer
+    externalTrafficPolicy: Local
+  metrics:
+    enabled: true

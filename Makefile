@@ -4,12 +4,14 @@ export
 endif
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+VERSION := $(VERSION)
 export VERSION
 REVISION ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+REVISION := $(REVISION)
 export REVISION
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: env build run-server run-worker migrate docker-build k8s-image up up-deps down logs test test-integration test-alerts cover lint load clean
+.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status up up-deps down logs test test-integration test-alerts cover lint load clean
 
 env:
 	@test ! -e .env || { echo ".env already exists" >&2; exit 1; }
@@ -33,8 +35,62 @@ migrate:
 docker-build:
 	docker compose build
 
+KUBE_CONTEXT ?= docker-desktop
+KIND_NODE ?= desktop-control-plane
+INGRESS_NGINX_CHART_VERSION ?= 4.15.1
+METRICS_SERVER_CHART_VERSION ?= 3.14.0
+KUBE_PROMETHEUS_STACK_CHART_VERSION ?= 93.9.0
+KUBECTL := kubectl --context $(KUBE_CONTEXT)
+HELM := helm --kube-context $(KUBE_CONTEXT)
+HELM_INSTALL := $(HELM) upgrade --install --wait --timeout 10m
+
+k8s-check:
+	@current=$$(kubectl config current-context 2>/dev/null); \
+	test "$$current" = "$(KUBE_CONTEXT)" || { echo "current kube context is '$$current', expected '$(KUBE_CONTEXT)': switch with kubectl config use-context and pass KUBE_CONTEXT=" >&2; exit 1; }
+
+k8s-namespace: k8s-check
+	$(KUBECTL) apply -f deploy/k8s/namespace.yaml
+
+k8s-ingress: k8s-check
+	helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx --force-update
+	$(HELM_INSTALL) ingress-nginx ingress-nginx/ingress-nginx --version $(INGRESS_NGINX_CHART_VERSION) \
+		--namespace ingress-nginx --create-namespace -f deploy/k8s/ingress-nginx-values.yaml
+
+k8s-metrics: k8s-check
+	helm repo add metrics-server https://kubernetes-sigs.github.io/metrics-server/ --force-update
+	$(HELM_INSTALL) metrics-server metrics-server/metrics-server --version $(METRICS_SERVER_CHART_VERSION) \
+		--namespace kube-system -f deploy/k8s/metrics-server-values.yaml
+
 k8s-image:
 	docker build -f docker/Dockerfile --build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) -t gophprofile:$(VERSION) .
+	@if docker inspect $(KIND_NODE) >/dev/null 2>&1; then \
+		echo "importing gophprofile:$(VERSION) into $(KIND_NODE)"; \
+		set -o pipefail; docker save gophprofile:$(VERSION) | docker exec -i $(KIND_NODE) ctr -n k8s.io images import -; \
+	else \
+		echo "warning: node container $(KIND_NODE) not found, image was not imported into the cluster" >&2; \
+	fi
+
+k8s-deps: k8s-namespace
+	$(HELM_INSTALL) gophprofile-deps deploy/helm/gophprofile-deps --namespace gophprofile
+
+k8s-deploy: k8s-namespace
+	$(HELM_INSTALL) gophprofile deploy/helm/gophprofile --namespace gophprofile \
+		-f deploy/helm/gophprofile/values-dev.yaml --set image.tag=$(VERSION)
+
+k8s-monitoring: k8s-check
+	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
+	$(HELM_INSTALL) monitoring prometheus-community/kube-prometheus-stack --version $(KUBE_PROMETHEUS_STACK_CHART_VERSION) \
+		--namespace monitoring --create-namespace -f deploy/k8s/monitoring-values.yaml
+
+k8s-up: k8s-ingress k8s-metrics k8s-monitoring k8s-image k8s-deps k8s-deploy
+
+k8s-down: k8s-check
+	-$(HELM) uninstall gophprofile --namespace gophprofile --wait --timeout 10m
+	-$(HELM) uninstall gophprofile-deps --namespace gophprofile --wait --timeout 10m
+
+k8s-status: k8s-check
+	$(KUBECTL) get pods,svc,ingress,hpa,pvc --namespace gophprofile
+	$(KUBECTL) get svc --namespace ingress-nginx
 
 up:
 	docker compose up -d --build
