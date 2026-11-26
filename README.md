@@ -112,6 +112,24 @@ kubectl -n gophprofile-deps get secret gophprofile-deps -o jsonpath='{.data.rabb
 
 ServiceMonitor для RabbitMQ и MinIO включаются `--set metrics.serviceMonitor.enabled=true`, когда в кластере есть CRD kube-prometheus-stack.
 
+### Приложение в кластере
+
+Чарт `deploy/helm/gophprofile` разворачивает в namespace `gophprofile` Deployment сервера (Service `gophprofile-server`, порты `http` 80 → 8080 и `metrics` 9091) и воркера (Service `gophprofile-worker` только с портом `metrics` 9092), Ingress на `gophprofile.localhost`, ConfigMap, Secret и по ServiceAccount на компонент без токена API. Полный набор манифестов показывает `helm template gophprofile deploy/helm/gophprofile -f deploy/helm/gophprofile/values-dev.yaml --dry-run=server`.
+
+```sh
+make k8s-image k8s-deploy
+curl http://gophprofile.localhost/health
+curl -F file=@avatar.png -H 'X-User-ID: user-1' http://gophprofile.localhost/api/v1/avatars
+```
+
+Несекретные настройки лежат в `config` в values: ключи — сразу имена переменных окружения, поды получают их через `envFrom`, пустые значения в ConfigMap не попадают (приложение отвергает заданную, но пустую переменную). Secret содержит `DATABASE_DSN`, `AMQP_URL`, `S3_ACCESS_KEY` и `S3_SECRET_KEY` — имена переменных, которые читает код. В dev (`secret.fromDeps.enabled`) чарт при установке читает через `lookup` Secret `gophprofile-deps` из namespace зависимостей и собирает из него DSN и URL: под не может сослаться на Secret из другого namespace. Явные `secret.databaseDSN` и т. п. имеют приоритет, а с `secret.existingSecret` чарт свой Secret не создаёт. Если ничего из этого не задано, установка падает с подсказкой. Аннотации `checksum/config` и `checksum/secret` перезапускают поды при смене настроек.
+
+Пробы: startup и liveness — `/livez`, readiness — `/readyz` (у воркера на порту метрик). Сервер обновляется с `maxUnavailable: 0`, `terminationGracePeriodSeconds` — 30 с у сервера (5 с задержки и 15 с на дослушивание запросов) и 60 с у воркера. Все поды non-root (UID 10001) с `readOnlyRootFilesystem` и emptyDir на `/tmp`.
+
+Память. Каждая загрузка полностью декодируется для проверки, изображение 8000×8000 занимает в памяти около 256 МБ: две одновременные загрузки в один под дали пик около 510 МБ, три — около 750 МБ. Поэтому лимит памяти сервера — 1 ГБ вместо 512 МБ из ТЗ, у воркера тоже 1 ГБ при `WORKER_PREFETCH=2`. `GOMEMLIMIT` (800 МБ) задаёт сборщику мусора мягкий предел ниже лимита контейнера, иначе куча растёт вдвое от живых данных и под убивает OOM: без него воркер падал уже на двух больших изображениях. Четыре одновременные загрузки 8000×8000 в один под сервера по-прежнему превысят лимит.
+
+Ingress разрешает тело запроса до 11 МБ (`proxy-body-size: 11m`): с `10m` из ТЗ nginx отвечает 413 на файл ровно 10 МБ, потому что multipart-обёртка добавляет к нему несколько сотен байт. Лимит 10 МБ на сам файл проверяет приложение. `TRUSTED_PROXIES` в dev — pod CIDR `10.244.0.0/16`, так что сервер берёт адрес клиента из `X-Forwarded-For` контроллера. На Docker Desktop адрес хоста всё равно не доходит: LoadBalancer подменяет его адресом Docker-сети (`172.26.0.2` в `client_ip` логов), поэтому все запросы с машины разработчика попадают в один бакет rate limiting.
+
 ## Наблюдаемость
 
 ```

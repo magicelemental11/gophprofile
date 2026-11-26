@@ -1,0 +1,93 @@
+image:
+  repository: gophprofile
+  # Defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# Non-secret settings; each key is an environment variable of server and worker, empty values are skipped.
+config:
+  S3_ENDPOINT: ""
+  S3_BUCKET: avatars
+  S3_USE_SSL: "false"
+  MAX_UPLOAD_SIZE: "10485760"
+  LOG_LEVEL: info
+  RATE_LIMIT_RPS: "100"
+  UPLOAD_RATE_LIMIT: "10"
+  CORS_ALLOWED_ORIGINS: ""
+  # CIDRs of the ingress controller pods; their X-Forwarded-For names the client.
+  TRUSTED_PROXIES: ""
+  # false: the server only checks the schema version, migrations are applied by /app/migrate.
+  MIGRATE_ON_START: "false"
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  TRACE_SAMPLE_RATIO: "1"
+  # Messages handled at once per queue; each full-size decode can take ~256 MiB.
+  WORKER_PREFETCH: "2"
+  WORKER_MAX_RETRIES: "5"
+
+# Credentials as DATABASE_DSN, AMQP_URL, S3_ACCESS_KEY and S3_SECRET_KEY.
+secret:
+  # Name of a Secret created outside the chart with those keys; the chart then renders none.
+  existingSecret: ""
+  databaseDSN: ""
+  amqpURL: ""
+  s3AccessKey: ""
+  s3SecretKey: ""
+  # Builds missing values from the Secret of the gophprofile-deps chart at install time.
+  fromDeps:
+    enabled: false
+    namespace: gophprofile-deps
+    secretName: gophprofile-deps
+    postgresAddress: gophprofile-deps-postgres.gophprofile-deps.svc:5432
+    postgresDatabase: gophprofile
+    rabbitmqAddress: gophprofile-deps-rabbitmq.gophprofile-deps.svc:5672
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+server:
+  replicas: 2
+  # Every upload is fully decoded: an 8000x8000 image holds ~256 MiB, two at once peaked at ~510 MiB.
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+  # Soft heap limit for the Go GC, kept below the memory limit so the GC runs before the OOM killer.
+  goMemLimit: 800MiB
+  # Covers SHUTDOWN_DELAY (5s) plus SHUTDOWN_TIMEOUT (15s).
+  terminationGracePeriodSeconds: 30
+
+worker:
+  replicas: 1
+  # Decodes the original and resizes it for each message in flight.
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+  goMemLimit: 800MiB
+  # Lets the message in flight finish; one interrupted mid-retry goes back to the queue.
+  terminationGracePeriodSeconds: 60
+
+service:
+  port: 80
+
+ingress:
+  enabled: true
+  className: nginx
+  host: gophprofile.localhost
+  annotations:
+    # 10 MiB file plus the multipart envelope; 10m would reject a file of exactly 10 MiB.
+    nginx.ingress.kubernetes.io/proxy-body-size: 11m
+    # Room for a 10 MiB upload over a slow link; the nginx default is 60s.
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "120"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "120"
+  tls:
+    enabled: false
+    secretName: ""

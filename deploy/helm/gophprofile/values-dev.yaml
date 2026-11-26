@@ -1,0 +1,22 @@
+config:
+  S3_ENDPOINT: gophprofile-deps-minio.gophprofile-deps.svc:9000
+  LOG_LEVEL: debug
+  CORS_ALLOWED_ORIGINS: http://gophprofile.localhost
+  # Pod CIDR of Docker Desktop Kubernetes (kind).
+  TRUSTED_PROXIES: 10.244.0.0/16
+  MIGRATE_ON_START: "true"
+
+secret:
+  fromDeps:
+    enabled: true
+
+server:
+  replicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+worker:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: "1", memory: 1Gi}
