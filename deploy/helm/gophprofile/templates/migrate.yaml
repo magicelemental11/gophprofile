@@ -10,6 +10,14 @@ metadata:
   annotations:
     {{- include "gophprofile.preDeployHook" "-5" | nindent 4 }}
 automountServiceAccountToken: false
+{{- if .Values.networkPolicy.enabled }}
+---
+{{ include "gophprofile.networkPolicy" (dict
+  "root" .
+  "component" "migrate"
+  "annotations" (include "gophprofile.preDeployHook" "-5")
+  "egress" (list "dns" "postgres")) }}
+{{- end }}
 {{- if not .Values.secret.existingSecret }}
 ---
 apiVersion: v1

@@ -11,7 +11,7 @@ REVISION := $(REVISION)
 export REVISION
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status k8s-load helm-check up up-deps down logs test test-integration test-alerts cover lint load clean
+.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status k8s-load helm-check helm-scan up up-deps down logs test test-integration test-alerts cover lint load clean
 
 env:
 	@test ! -e .env || { echo ".env already exists" >&2; exit 1; }
@@ -111,6 +111,16 @@ helm-check:
 	check $(APP_CHART) -f $(APP_CHART)/values-prod.yaml; \
 	check $(DEPS_CHART); \
 	check $(DEPS_CHART) --set metrics.serviceMonitor.enabled=true
+
+TRIVY_IMAGE ?= ghcr.io/aquasecurity/trivy:0.69.3
+HELM_SCAN_DIR := bin/helm-scan
+
+helm-scan:
+	@mkdir -p $(HELM_SCAN_DIR)
+	helm template gophprofile $(APP_CHART) -f $(APP_CHART)/values-dev.yaml $(HELM_CHECK_SECRETS) > $(HELM_SCAN_DIR)/app-dev.yaml
+	helm template gophprofile $(APP_CHART) -f $(APP_CHART)/values-prod.yaml > $(HELM_SCAN_DIR)/app-prod.yaml
+	helm template gophprofile-deps $(DEPS_CHART) > $(HELM_SCAN_DIR)/deps.yaml
+	docker run --rm -v "$(CURDIR)/$(HELM_SCAN_DIR):/manifests:ro" $(TRIVY_IMAGE) config --quiet --severity HIGH,CRITICAL --exit-code 1 /manifests
 
 k8s-status: k8s-check
 	$(KUBECTL) get pods,svc,ingress,hpa,pvc --namespace gophprofile

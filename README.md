@@ -159,6 +159,49 @@ ingress-nginx балансирует по endpoints подов, а не по Clu
 13:06:57  4v2wm=17  cdjkm=17  jl45c=17  mhh4q=17
 ```
 
+### Безопасность в кластере
+
+Namespace `gophprofile` и `gophprofile-deps` помечены Pod Security Admission `enforce: restricted`, и поды проходят его без предупреждений: `runAsNonRoot`, UID и GID 10001 (в Dockerfile пользователь задан числом, иначе kubelet не может проверить `runAsNonRoot`), `readOnlyRootFilesystem`, `allowPrivilegeEscalation: false`, `capabilities.drop: [ALL]`, `seccompProfile: RuntimeDefault`.
+
+У server, worker и Job миграций по своему ServiceAccount с `automountServiceAccountToken: false` и на ServiceAccount, и в спецификации пода: токен API в контейнер не монтируется. Role и RoleBinding чарт не создаёт — приложению API кластера не нужен, у ServiceAccount остаются только базовые права, которые кластер выдаёт всем аутентифицированным (discovery и self-review):
+
+```sh
+kubectl auth can-i --list -n gophprofile --as=system:serviceaccount:gophprofile:gophprofile-server
+```
+
+Учётные данные лежат только в Secret и попадают в server и worker через `envFrom`, в Job миграций — только `DATABASE_DSN` из отдельного Secret-хука. В ConfigMap и аргументах команды их нет. Ошибки подключения к PostgreSQL и RabbitMQ не содержат пароль: pgx маскирует его сам, а у неразобранного AMQP URL сервис отбрасывает сам адрес из текста ошибки (тесты `TestNewErrorHidesPassword`, `TestDialErrorHidesPassword`).
+
+NetworkPolicy (`networkPolicy.enabled`, включены по умолчанию) запрещают подам релиза весь входящий и исходящий трафик, кроме явно разрешённого:
+
+| Под | Входящий | Исходящий |
+|---|---|---|
+| server | 8080 от подов контроллера ingress-nginx, 9091 из namespace `monitoring` | DNS (`kube-dns` в `kube-system`), PostgreSQL 5432, RabbitMQ 5672, MinIO 9000, OTLP 4317 (если `networkPolicy.egress.otlp.enabled`) |
+| worker | 9092 из `monitoring` | то же, что у server |
+| migrate | — | DNS, PostgreSQL 5432 |
+
+Адресаты задаются в `networkPolicy.egress.*.to` списком peer-ов NetworkPolicy: в dev это `namespaceSelector` и `podSelector` подов `gophprofile-deps`, в `values-prod.yaml` — `ipBlock` управляемых PostgreSQL и RabbitMQ и интернет без частных сетей для S3 на 443. Схема values не даёт оставить включённое правило с пустым `to` — это разрешило бы весь трафик на порт (пустой селектор вроде `namespaceSelector: {}` по-прежнему означает «все namespace»). Namespace выбираются по встроенной метке `kubernetes.io/metadata.name`. Политика Job миграций — хук с тем же весом, что и его Secret: обычные ресурсы релиза при `pre-install` ещё не созданы. Пробы kubelet NetworkPolicy не режет: в kindnet трафик с узла разрешён, поды Ready. API кластера подам тоже закрыт.
+
+Проверка на Docker Desktop:
+
+```sh
+# из чужого namespace сервер и база недоступны: оба запроса — timeout
+kubectl run np-check -n default --rm -i --restart=Never --image=busybox:1.36 --command -- sh -c \
+  'wget -T 4 -q -O- http://gophprofile-server.gophprofile.svc/livez; nc -w 4 -z gophprofile-deps-postgres.gophprofile-deps.svc 5432 || echo timeout'
+
+# изнутри подов — эфемерный контейнер в сетевом namespace пода; вывод читается через logs
+W=$(kubectl -n gophprofile get pod -l app.kubernetes.io/component=worker -o name | head -1)
+kubectl -n gophprofile debug $W --profile=restricted --image=busybox:1.36 -- sh -c \
+  'nc -w 4 -z gophprofile-deps-postgres.gophprofile-deps.svc 5432 && echo postgres ok; nc -w 4 -z 1.1.1.1 443 || echo internet timeout'
+kubectl -n gophprofile logs $W -c <имя debugger-контейнера из вывода>
+S=$(kubectl -n gophprofile get pod -l app.kubernetes.io/component=server -o name | head -1)
+kubectl -n gophprofile debug $S --profile=restricted --image=busybox:1.36 -- sh -c \
+  'nc -w 4 -z gophprofile-deps-postgres.gophprofile-deps.svc 5432 && echo postgres ok; nc -w 4 -z kubernetes.default.svc 443 || echo apiserver timeout'
+
+curl http://gophprofile.localhost/health   # через Ingress — 200, база, брокер и хранилище ok
+```
+
+Метрики из namespace `monitoring` отдаются (`wget gophprofile-server.gophprofile.svc:9091/metrics`), а HTTP-порт сервера оттуда закрыт. Отрендеренные манифесты обоих чартов проверяет `make helm-scan` (`trivy config`, падает на HIGH и CRITICAL), он же идёт в CI после `make helm-check`. Оставшиеся замечания уровня MEDIUM — образы не из списка доверенных реестров trivy и эвристика, которая принимает `MAX_UPLOAD_SIZE` в ConfigMap за секрет.
+
 ## Наблюдаемость
 
 ```
@@ -426,6 +469,8 @@ make cover              # покрытие unit-тестами (без cmd/)
 make test-integration   # unit + интеграционные; нужен Docker, PostgreSQL, MinIO и RabbitMQ поднимаются через testcontainers
 make lint               # golangci-lint v2
 make test-alerts        # конфиги Prometheus и Alertmanager, promtool test rules; нужен Docker
+make helm-check         # helm lint и kubeconform для чартов с values по умолчанию, dev и prod; нужен Docker
+make helm-scan          # trivy config по отрендеренным манифестам; нужен Docker
 ```
 
-Интеграционные тесты помечены build-тегом `integration`. Тесты трейсинга работают на in-memory exporter (`internal/telemetry/telemetrytest`), метрик — на отдельном registry. В CI (`.github/workflows/test.yml`) отдельными job идут линтер, unit-тесты с покрытием, интеграционные тесты, `make test-alerts` и проверка `docker compose config`.
+Интеграционные тесты помечены build-тегом `integration`. Тесты трейсинга работают на in-memory exporter (`internal/telemetry/telemetrytest`), метрик — на отдельном registry. В CI (`.github/workflows/test.yml`) отдельными job идут линтер, unit-тесты с покрытием, интеграционные тесты, `make test-alerts`, проверка `docker compose config` и проверка чартов (`make helm-check`, `make helm-scan`).

@@ -54,6 +54,74 @@ containerSecurityContext:
   capabilities:
     drop: [ALL]
 
+# Default-deny for the release pods plus explicit allows; each "from" and "to" is a list of NetworkPolicy peers.
+networkPolicy:
+  enabled: true
+  ingress:
+    # Reaches the server http port.
+    controller:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: ingress-nginx
+        podSelector:
+          matchLabels:
+            app.kubernetes.io/name: ingress-nginx
+            app.kubernetes.io/component: controller
+    # Scrapes the metrics ports of the server and worker.
+    monitoring:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
+  # Server and worker get every egress rule below, migrate only dns and postgres.
+  egress:
+    dns:
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+    postgres:
+      ports:
+        - {protocol: TCP, port: 5432}
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gophprofile-deps
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: postgres
+    rabbitmq:
+      ports:
+        - {protocol: TCP, port: 5672}
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gophprofile-deps
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: rabbitmq
+    s3:
+      ports:
+        - {protocol: TCP, port: 9000}
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: gophprofile-deps
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: minio
+    # OpenTelemetry collector for OTEL_EXPORTER_OTLP_ENDPOINT.
+    otlp:
+      enabled: false
+      ports:
+        - {protocol: TCP, port: 4317}
+      to: []
+
 server:
   # Used only while autoscaling is disabled; otherwise the HPA owns the replica count.
   replicas: 2

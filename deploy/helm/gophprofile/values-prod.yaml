@@ -18,6 +18,34 @@ config:
 secret:
   existingSecret: gophprofile-credentials
 
+# Placeholder CIDRs: managed PostgreSQL and RabbitMQ in a private subnet, S3 on the public internet.
+networkPolicy:
+  egress:
+    postgres:
+      to:
+        - ipBlock: {cidr: 10.20.0.0/24}
+    rabbitmq:
+      ports:
+        - {protocol: TCP, port: 5671}
+      to:
+        - ipBlock: {cidr: 10.20.1.0/24}
+    s3:
+      ports:
+        - {protocol: TCP, port: 443}
+      to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+    otlp:
+      enabled: true
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+
 server:
   autoscaling:
     minReplicas: 2

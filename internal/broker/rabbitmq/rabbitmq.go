@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sync"
 	"time"
 
@@ -52,9 +53,13 @@ type Broker struct {
 }
 
 // Dial connects to RabbitMQ and declares the topology.
-func Dial(url string) (*Broker, error) {
-	conn, err := amqp.Dial(url)
+func Dial(addr string) (*Broker, error) {
+	conn, err := amqp.Dial(addr)
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return nil, fmt.Errorf("connect: invalid URL: %w", urlErr.Err)
+		}
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	ch, err := conn.Channel()

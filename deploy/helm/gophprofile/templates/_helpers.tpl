@@ -146,3 +146,36 @@ topologySpreadConstraints:
       resource: limits.memory
 {{- end }}
 {{- end -}}
+
+{{- define "gophprofile.networkPolicy" -}}
+{{- $np := .root.Values.networkPolicy -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gophprofile.componentName" . }}
+  labels:
+    {{- include "gophprofile.componentLabels" . | nindent 4 }}
+  {{- with .annotations }}
+  annotations:
+    {{- . | nindent 4 }}
+  {{- end }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gophprofile.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- with .ingress }}
+  ingress:
+    {{- . | nindent 4 }}
+  {{- end }}
+  egress:
+    {{- range $name := .egress }}
+    {{- $rule := index $np.egress $name }}
+    {{- if and $rule (or (not (hasKey $rule "enabled")) $rule.enabled) }}
+    - to:
+        {{- toYaml $rule.to | nindent 8 }}
+      ports:
+        {{- toYaml $rule.ports | nindent 8 }}
+    {{- end }}
+    {{- end }}
+{{- end -}}

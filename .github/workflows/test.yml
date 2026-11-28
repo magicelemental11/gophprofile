@@ -47,6 +47,8 @@ jobs:
           version: v4.3.2
       - name: Lint and validate charts
         run: make helm-check
+      - name: Scan rendered manifests
+        run: make helm-scan
 
   compose:
     runs-on: ubuntu-latest
