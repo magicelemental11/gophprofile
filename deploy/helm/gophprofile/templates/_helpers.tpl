@@ -42,6 +42,52 @@ app.kubernetes.io/component: {{ .component }}
 {{- .Values.secret.existingSecret | default (include "gophprofile.fullname" .) -}}
 {{- end -}}
 
+{{- define "gophprofile.migrateSecretName" -}}
+{{- .Values.secret.existingSecret | default (printf "%s-migrate" (include "gophprofile.fullname" .)) -}}
+{{- end -}}
+
+{{- define "gophprofile.preDeployHook" -}}
+helm.sh/hook: pre-install,pre-upgrade
+helm.sh/hook-weight: {{ . | quote }}
+helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+{{- end -}}
+
+{{- define "gophprofile.secretData" -}}
+{{- $s := .root.Values.secret -}}
+{{- $values := dict
+  "DATABASE_DSN" $s.databaseDSN
+  "AMQP_URL" $s.amqpURL
+  "S3_ACCESS_KEY" $s.s3AccessKey
+  "S3_SECRET_KEY" $s.s3SecretKey -}}
+{{- if $s.fromDeps.enabled }}
+{{- $d := $s.fromDeps -}}
+{{- $deps := (lookup "v1" "Secret" $d.namespace $d.secretName).data | default dict -}}
+{{- if $deps }}
+{{- $raw := dict -}}
+{{- $creds := dict -}}
+{{- range $k, $v := $deps }}
+{{- $_ := set $raw $k (b64dec $v) -}}
+{{- $_ := set $creds $k (b64dec $v | urlquery | replace "+" "%20") -}}
+{{- end -}}
+{{- $defaults := dict
+  "DATABASE_DSN" (printf "postgres://%s:%s@%s/%s?sslmode=disable" (index $creds "postgres-user") (index $creds "postgres-password") $d.postgresAddress $d.postgresDatabase)
+  "AMQP_URL" (printf "amqp://%s:%s@%s/" (index $creds "rabbitmq-user") (index $creds "rabbitmq-password") $d.rabbitmqAddress)
+  "S3_ACCESS_KEY" (index $raw "minio-root-user")
+  "S3_SECRET_KEY" (index $raw "minio-root-password") -}}
+{{- range $k, $v := $defaults }}{{ if not (index $values $k) }}{{ $_ := set $values $k $v }}{{ end }}{{ end -}}
+{{- end }}
+{{- end }}
+{{- $keys := .keys | default (keys $values) | sortAlpha -}}
+{{- range $k := $keys }}
+{{- if not (index $values $k) }}
+{{- fail (printf "%s is empty: set secret.existingSecret, the secret.* values or secret.fromDeps with an installed gophprofile-deps release" $k) }}
+{{- end }}
+{{- end }}
+{{- range $k := $keys }}
+{{ $k }}: {{ index $values $k | b64enc }}
+{{- end }}
+{{- end -}}
+
 {{- define "gophprofile.podMeta" -}}
 labels:
   {{- include "gophprofile.componentLabels" . | nindent 2 }}
@@ -50,12 +96,16 @@ annotations:
   checksum/secret: {{ include (print .root.Template.BasePath "/secret.yaml") .root | sha256sum }}
 {{- end -}}
 
-{{- define "gophprofile.container" -}}
+{{- define "gophprofile.containerBase" -}}
 image: {{ include "gophprofile.image" .root }}
 imagePullPolicy: {{ .root.Values.image.pullPolicy }}
 command: [/app/{{ .component }}]
 securityContext:
   {{- toYaml .root.Values.containerSecurityContext | nindent 2 }}
+{{- end -}}
+
+{{- define "gophprofile.container" -}}
+{{ include "gophprofile.containerBase" . }}
 envFrom:
   - configMapRef:
       name: {{ include "gophprofile.fullname" .root }}

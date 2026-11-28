@@ -1,0 +1,62 @@
+{{- if .Values.migrate.enabled }}
+{{- $ctx := dict "root" . "component" "migrate" -}}
+{{- $name := include "gophprofile.componentName" $ctx -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gophprofile.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    {{- include "gophprofile.preDeployHook" "-5" | nindent 4 }}
+automountServiceAccountToken: false
+{{- if not .Values.secret.existingSecret }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "gophprofile.migrateSecretName" . }}
+  labels:
+    {{- include "gophprofile.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    {{- include "gophprofile.preDeployHook" "-5" | nindent 4 }}
+type: Opaque
+data:
+  {{- include "gophprofile.secretData" (dict "root" . "keys" (list "DATABASE_DSN")) | trim | nindent 2 }}
+{{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gophprofile.componentLabels" $ctx | nindent 4 }}
+  annotations:
+    {{- include "gophprofile.preDeployHook" "0" | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.migrate.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrate.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "gophprofile.componentLabels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrate
+          {{- include "gophprofile.containerBase" $ctx | nindent 10 }}
+          env:
+            - name: DATABASE_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "gophprofile.migrateSecretName" . }}
+                  key: DATABASE_DSN
+            - name: LOG_LEVEL
+              value: {{ .Values.config.LOG_LEVEL | quote }}
+          resources:
+            {{- toYaml .Values.migrate.resources | nindent 12 }}
+{{- end }}

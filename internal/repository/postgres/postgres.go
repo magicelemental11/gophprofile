@@ -68,6 +68,36 @@ func (r *Repository) Ping(ctx context.Context) error {
 
 // Migrate applies the embedded migrations.
 func (r *Repository) Migrate() error {
+	return r.withMigrator(func(m *migrate.Migrate) error {
+		if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
+			return fmt.Errorf("apply migrations: %w", err)
+		}
+		return nil
+	})
+}
+
+// ErrUnknownVersion means the version is not one of the embedded migrations.
+var ErrUnknownVersion = errors.New("unknown schema version")
+
+// Force records version as applied and clears the dirty flag without running any SQL. It is the
+// recovery step after a failed migration whose changes were rolled back or repaired by hand.
+func (r *Repository) Force(version int) error {
+	latest, err := migrations.Latest()
+	if err != nil {
+		return err
+	}
+	if version < 0 || version > int(latest) {
+		return fmt.Errorf("%w: %d, embedded migrations go up to %d", ErrUnknownVersion, version, latest)
+	}
+	return r.withMigrator(func(m *migrate.Migrate) error {
+		if err := m.Force(version); err != nil {
+			return fmt.Errorf("force schema version: %w", err)
+		}
+		return nil
+	})
+}
+
+func (r *Repository) withMigrator(fn func(*migrate.Migrate) error) error {
 	src, err := iofs.New(migrations.FS, ".")
 	if err != nil {
 		return fmt.Errorf("open migrations: %w", err)
@@ -83,10 +113,7 @@ func (r *Repository) Migrate() error {
 		return fmt.Errorf("create migrator: %w", err)
 	}
 	defer m.Close()
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("apply migrations: %w", err)
-	}
-	return nil
+	return fn(m)
 }
 
 const tracerName = "github.com/magicelemental11/gophprofile/internal/repository/postgres"

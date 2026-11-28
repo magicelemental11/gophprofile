@@ -62,21 +62,33 @@ func TestLoadMigrateOnStart(t *testing.T) {
 func TestLoadMigrate(t *testing.T) {
 	cfg, err := LoadMigrate([]string{"-d", "postgres://flag/db"})
 	require.NoError(t, err)
-	assert.Equal(t, Migrate{DatabaseDSN: "postgres://flag/db", LogLevel: "info", Wait: time.Minute}, cfg)
+	assert.Equal(t, Migrate{DatabaseDSN: "postgres://flag/db", LogLevel: "info", Wait: time.Minute, Force: -1}, cfg)
 
 	t.Setenv("DATABASE_DSN", "postgres://env/db")
 	t.Setenv("MIGRATE_WAIT", "90s")
 	t.Setenv("LOG_LEVEL", "debug")
 	cfg, err = LoadMigrate([]string{"-wait", "5s"})
 	require.NoError(t, err)
-	assert.Equal(t, Migrate{DatabaseDSN: "postgres://env/db", LogLevel: "debug", Wait: 5 * time.Second}, cfg)
+	assert.Equal(t, Migrate{DatabaseDSN: "postgres://env/db", LogLevel: "debug", Wait: 5 * time.Second, Force: -1}, cfg)
+}
+
+func TestLoadMigrateForce(t *testing.T) {
+	cfg, err := LoadMigrate([]string{"-d", "dsn", "-force", "3"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, cfg.Force)
+
+	t.Setenv("MIGRATE_FORCE", "3")
+	cfg, err = LoadMigrate([]string{"-d", "dsn"})
+	require.NoError(t, err)
+	assert.Equal(t, -1, cfg.Force, "force is a one-off action and must not come from the environment")
 }
 
 func TestLoadMigrateErrors(t *testing.T) {
 	for name, args := range map[string][]string{
-		"missing dsn":  nil,
-		"zero wait":    {"-d", "dsn", "-wait", "0s"},
-		"unknown flag": {"-d", "dsn", "-amqp", "u"},
+		"missing dsn":    nil,
+		"zero wait":      {"-d", "dsn", "-wait", "0s"},
+		"negative force": {"-d", "dsn", "-force", "-2"},
+		"unknown flag":   {"-d", "dsn", "-amqp", "u"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadMigrate(args)

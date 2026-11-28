@@ -46,6 +46,10 @@ func run(ctx context.Context, cfg config.Migrate, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	if cfg.Force >= 0 {
+		lg.WarnContext(ctx, "forcing schema version", slog.Uint64("from", uint64(from)), slog.Bool("dirty", dirty), slog.Int("to", cfg.Force))
+		return repo.Force(cfg.Force)
+	}
 	lg.InfoContext(ctx, "migrating", slog.String("app_version", version), slog.Uint64("schema_version", uint64(from)), slog.Bool("dirty", dirty))
 	if err := repo.Migrate(); err != nil {
 		return err

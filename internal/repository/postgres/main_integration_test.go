@@ -63,19 +63,26 @@ func TestMigrateIdempotent(t *testing.T) {
 	require.Equal(t, 3, n)
 }
 
-func TestMigrateFreshDatabase(t *testing.T) {
+func newFreshRepo(t *testing.T, name string) *Repository {
+	t.Helper()
 	ctx := context.Background()
 	admin := newTestRepo(t)
-	_, err := admin.pool.Exec(ctx, `CREATE DATABASE fresh`)
+	_, err := admin.pool.Exec(ctx, `CREATE DATABASE `+name)
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = admin.pool.Exec(ctx, `DROP DATABASE fresh WITH (FORCE)`) })
+	t.Cleanup(func() { _, _ = admin.pool.Exec(ctx, `DROP DATABASE `+name+` WITH (FORCE)`) })
 
 	dsn, err := url.Parse(testDSN)
 	require.NoError(t, err)
-	dsn.Path = "/fresh"
+	dsn.Path = "/" + name
 	r, err := Open(ctx, dsn.String(), 10*time.Second, slog.New(slog.DiscardHandler))
 	require.NoError(t, err)
 	t.Cleanup(r.Close)
+	return r
+}
+
+func TestMigrateFreshDatabase(t *testing.T) {
+	ctx := context.Background()
+	r := newFreshRepo(t, "fresh")
 
 	v, dirty, err := r.SchemaVersion(ctx)
 	require.NoError(t, err)
@@ -93,4 +100,25 @@ func TestMigrateFreshDatabase(t *testing.T) {
 		require.False(t, dirty)
 	}
 	require.NoError(t, r.CheckSchema(ctx))
+}
+
+func TestForceClearsDirtyVersion(t *testing.T) {
+	ctx := context.Background()
+	r := newFreshRepo(t, "dirty")
+	require.NoError(t, r.Migrate())
+	latest, err := migrations.Latest()
+	require.NoError(t, err)
+	_, err = r.pool.Exec(ctx, `UPDATE schema_migrations SET version = $1, dirty = true`, latest+1)
+	require.NoError(t, err)
+	require.ErrorIs(t, r.CheckSchema(ctx), ErrSchemaNotReady)
+	require.Error(t, r.Migrate())
+
+	require.NoError(t, r.Force(int(latest)))
+
+	v, dirty, err := r.SchemaVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, latest, v)
+	require.False(t, dirty)
+	require.NoError(t, r.CheckSchema(ctx))
+	require.NoError(t, r.Migrate())
 }

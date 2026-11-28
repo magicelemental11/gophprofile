@@ -62,6 +62,8 @@ type Migrate struct {
 	LogLevel    string
 	// Wait is how long to keep retrying while the database is not reachable yet.
 	Wait time.Duration
+	// Force sets the schema version and clears the dirty flag instead of migrating; -1 disables it.
+	Force int
 }
 
 // Worker holds the background worker settings.
@@ -176,8 +178,12 @@ func LoadMigrate(args []string) (Migrate, error) {
 	fs.StringVar(&cfg.DatabaseDSN, "d", "", "PostgreSQL DSN, required (env DATABASE_DSN)")
 	fs.StringVar(&cfg.LogLevel, "log-level", "info", "log level (env LOG_LEVEL)")
 	fs.DurationVar(&cfg.Wait, "wait", time.Minute, "how long to wait for the database to accept connections (env MIGRATE_WAIT)")
+	fs.IntVar(&cfg.Force, "force", -1, "set the schema version and clear the dirty flag after a failed migration, then exit; flag only")
 	if err := parse(fs, args, migrateBindings); err != nil {
 		return Migrate{}, err
+	}
+	if cfg.Force < -1 {
+		return Migrate{}, errors.New("force must be a schema version")
 	}
 	if cfg.DatabaseDSN == "" {
 		return Migrate{}, errors.New("database DSN is required (-d or DATABASE_DSN)")

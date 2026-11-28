@@ -75,6 +75,15 @@ worker:
   # Lets the message in flight finish; one interrupted mid-retry goes back to the queue.
   terminationGracePeriodSeconds: 60
 
+# pre-install/pre-upgrade Job running /app/migrate; a failure aborts the release before pods roll.
+migrate:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+    limits: {cpu: 200m, memory: 128Mi}
+
 service:
   port: 80
 

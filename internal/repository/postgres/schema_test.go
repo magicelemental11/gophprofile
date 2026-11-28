@@ -91,3 +91,13 @@ func TestOpenBadDSNFailsAtOnce(t *testing.T) {
 	require.ErrorContains(t, err, "parse DSN")
 	assert.Less(t, time.Since(start), time.Second)
 }
+
+func TestForceRejectsUnknownVersion(t *testing.T) {
+	latest, err := migrations.Latest()
+	require.NoError(t, err)
+	r, _ := newFakeRepo(t)
+
+	for _, v := range []int{-1, int(latest) + 1} {
+		assert.ErrorIs(t, r.Force(v), ErrUnknownVersion, "version %d", v)
+	}
+}

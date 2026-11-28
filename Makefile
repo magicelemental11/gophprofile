@@ -11,7 +11,7 @@ REVISION := $(REVISION)
 export REVISION
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status up up-deps down logs test test-integration test-alerts cover lint load clean
+.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status helm-check up up-deps down logs test test-integration test-alerts cover lint load clean
 
 env:
 	@test ! -e .env || { echo ".env already exists" >&2; exit 1; }
@@ -87,6 +87,30 @@ k8s-up: k8s-ingress k8s-metrics k8s-monitoring k8s-image k8s-deps k8s-deploy
 k8s-down: k8s-check
 	-$(HELM) uninstall gophprofile --namespace gophprofile --wait --timeout 10m
 	-$(HELM) uninstall gophprofile-deps --namespace gophprofile-deps --wait --timeout 10m
+
+APP_CHART := deploy/helm/gophprofile
+DEPS_CHART := deploy/helm/gophprofile-deps
+KUBECONFORM_IMAGE ?= ghcr.io/yannh/kubeconform:v0.8.0
+KUBERNETES_VERSION ?= 1.36.7
+CRDS_CATALOG_REF ?= b50f3fbc45169a14b6d2d3f767b32fd96ef4a3fa
+KUBECONFORM := docker run --rm -i $(KUBECONFORM_IMAGE) -strict -summary -kubernetes-version $(KUBERNETES_VERSION) \
+	-schema-location default \
+	-schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/$(CRDS_CATALOG_REF)/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+HELM_CHECK_SECRETS := --set secret.databaseDSN=postgres://check:check@postgres:5432/gophprofile \
+	--set secret.amqpURL=amqp://check:check@rabbitmq:5672/ --set secret.s3AccessKey=check --set secret.s3SecretKey=check
+
+helm-check:
+	@set -e; check() { \
+		echo "== $$*"; \
+		helm lint --strict "$$@"; \
+		manifests=$$(helm template check "$$@"); \
+		printf '%s\n' "$$manifests" | $(KUBECONFORM); \
+	}; \
+	check $(APP_CHART) $(HELM_CHECK_SECRETS); \
+	check $(APP_CHART) -f $(APP_CHART)/values-dev.yaml $(HELM_CHECK_SECRETS); \
+	check $(APP_CHART) -f $(APP_CHART)/values-prod.yaml; \
+	check $(DEPS_CHART); \
+	check $(DEPS_CHART) --set metrics.serviceMonitor.enabled=true
 
 k8s-status: k8s-check
 	$(KUBECTL) get pods,svc,ingress,hpa,pvc --namespace gophprofile
