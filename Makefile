@@ -11,7 +11,7 @@ REVISION := $(REVISION)
 export REVISION
 LDFLAGS := -X main.version=$(VERSION)
 
-.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status helm-check up up-deps down logs test test-integration test-alerts cover lint load clean
+.PHONY: env build run-server run-worker migrate docker-build k8s-check k8s-namespace k8s-ingress k8s-metrics k8s-image k8s-deps k8s-deploy k8s-monitoring k8s-up k8s-down k8s-status k8s-load helm-check up up-deps down logs test test-integration test-alerts cover lint load clean
 
 env:
 	@test ! -e .env || { echo ".env already exists" >&2; exit 1; }
@@ -116,6 +116,9 @@ k8s-status: k8s-check
 	$(KUBECTL) get pods,svc,ingress,hpa,pvc --namespace gophprofile
 	$(KUBECTL) get pods,svc,pvc --namespace gophprofile-deps
 	$(KUBECTL) get svc --namespace ingress-nginx
+
+k8s-load:
+	scripts/k8s-load.sh
 
 up:
 	docker compose up -d --build

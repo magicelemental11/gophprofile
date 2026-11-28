@@ -115,3 +115,34 @@ volumeMounts:
   - name: tmp
     mountPath: /tmp
 {{- end -}}
+
+{{- define "gophprofile.topologySpread" -}}
+{{- $ctx := . -}}
+{{- with (index .root.Values .component).topologySpreadConstraints }}
+topologySpreadConstraints:
+{{- range . }}
+  - {{ toYaml . | nindent 4 | trim }}
+    labelSelector:
+      matchLabels:
+        {{- include "gophprofile.selectorLabels" $ctx | nindent 8 }}
+    matchLabelKeys: [pod-template-hash]
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "gophprofile.runtimeEnv" -}}
+- name: POD_NAME
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.name
+- name: OTEL_RESOURCE_ATTRIBUTES
+  value: k8s.pod.name=$(POD_NAME)
+- name: GOMEMLIMIT
+{{- with (index .root.Values .component).goMemLimit }}
+  value: {{ . | quote }}
+{{- else }}
+  valueFrom:
+    resourceFieldRef:
+      resource: limits.memory
+{{- end }}
+{{- end -}}

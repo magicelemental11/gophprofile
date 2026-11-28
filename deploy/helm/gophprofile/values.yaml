@@ -55,18 +55,57 @@ containerSecurityContext:
     drop: [ALL]
 
 server:
+  # Used only while autoscaling is disabled; otherwise the HPA owns the replica count.
   replicas: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    # Go returns freed heap to the OS slowly, so after a burst of uploads this can hold replicas up.
+    targetMemoryUtilizationPercentage: 80
+    behavior:
+      scaleUp:
+        stabilizationWindowSeconds: 0
+        selectPolicy: Max
+        policies:
+          - {type: Percent, value: 100, periodSeconds: 15}
+          - {type: Pods, value: 4, periodSeconds: 15}
+      scaleDown:
+        stabilizationWindowSeconds: 300
+  # minAvailable takes precedence over maxUnavailable when set.
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  # The chart adds the pod labelSelector and matchLabelKeys: [pod-template-hash] to each entry.
+  topologySpreadConstraints:
+    - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
   # Every upload is fully decoded: an 8000x8000 image holds ~256 MiB, two at once peaked at ~510 MiB.
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: 500m, memory: 1Gi}
-  # Soft heap limit for the Go GC, kept below the memory limit so the GC runs before the OOM killer.
+  # Soft heap limit for the Go GC, kept below the memory limit so the GC runs before the OOM killer;
+  # empty sets it to the memory limit itself.
   goMemLimit: 800MiB
   # Covers SHUTDOWN_DELAY (5s) plus SHUTDOWN_TIMEOUT (15s).
   terminationGracePeriodSeconds: 30
 
 worker:
   replicas: 1
+  # Thumbnails are CPU-bound, so the worker scales on CPU only.
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 4
+    targetCPUUtilizationPercentage: 70
+    behavior:
+      scaleDown:
+        stabilizationWindowSeconds: 300
+  pdb:
+    enabled: true
+    maxUnavailable: 1
+  topologySpreadConstraints:
+    - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
   # Decodes the original and resizes it for each message in flight.
   resources:
     requests: {cpu: 100m, memory: 256Mi}

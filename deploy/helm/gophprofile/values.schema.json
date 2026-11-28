@@ -113,7 +113,54 @@
         "replicas": {"type": "integer", "minimum": 0},
         "resources": {"$ref": "#/definitions/resources"},
         "goMemLimit": {"type": "string"},
-        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0}
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0},
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "minReplicas": {"type": "integer", "minimum": 1},
+            "maxReplicas": {"type": "integer", "minimum": 1},
+            "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 1},
+            "targetMemoryUtilizationPercentage": {"type": "integer", "minimum": 1},
+            "behavior": {"type": "object"}
+          },
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {
+            "required": ["minReplicas", "maxReplicas"],
+            "anyOf": [
+              {"required": ["targetCPUUtilizationPercentage"]},
+              {"required": ["targetMemoryUtilizationPercentage"]}
+            ]
+          }
+        },
+        "pdb": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "minAvailable": {"type": ["integer", "string"]},
+            "maxUnavailable": {"type": ["integer", "string"]}
+          },
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {
+            "anyOf": [{"required": ["minAvailable"]}, {"required": ["maxUnavailable"]}]
+          }
+        },
+        "topologySpreadConstraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["maxSkew", "topologyKey", "whenUnsatisfiable"],
+            "properties": {
+              "maxSkew": {"type": "integer", "minimum": 1},
+              "topologyKey": {"type": "string", "minLength": 1},
+              "whenUnsatisfiable": {"enum": ["DoNotSchedule", "ScheduleAnyway"]}
+            }
+          }
+        }
       }
     }
   }

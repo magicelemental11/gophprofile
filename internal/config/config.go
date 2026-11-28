@@ -34,6 +34,8 @@ type Common struct {
 	MetricsAddress string
 	// MigrateOnStart applies migrations at startup; otherwise the schema version is only checked.
 	MigrateOnStart bool
+	// PodName is added to every log record to tell replicas apart.
+	PodName string
 }
 
 // Server holds the HTTP server settings.
@@ -88,6 +90,7 @@ var commonBindings = []binding{
 	{"s3-secret-key", "S3_SECRET_KEY"},
 	{"s3-bucket", "S3_BUCKET"},
 	{"s3-use-ssl", "S3_USE_SSL"},
+	{"pod-name", "POD_NAME"},
 }
 
 var serverBindings = []binding{
@@ -229,6 +232,7 @@ func registerCommon(fs *flag.FlagSet, c *Common, metricsAddress string) {
 	fs.StringVar(&c.S3.SecretKey, "s3-secret-key", "", "S3 secret key, required (env S3_SECRET_KEY)")
 	fs.StringVar(&c.S3.Bucket, "s3-bucket", "avatars", "S3 bucket (env S3_BUCKET)")
 	fs.BoolVar(&c.S3.UseSSL, "s3-use-ssl", false, "use HTTPS for S3 (env S3_USE_SSL)")
+	fs.StringVar(&c.PodName, "pod-name", "", "pod name added to log records (env POD_NAME)")
 }
 
 func parse(fs *flag.FlagSet, args []string, bindings []binding) error {

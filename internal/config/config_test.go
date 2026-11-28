@@ -241,3 +241,14 @@ func TestLoadMetricsAddress(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, ":9300", w.MetricsAddress)
 }
+
+func TestLoadPodName(t *testing.T) {
+	srv, err := LoadServer(requiredArgs)
+	require.NoError(t, err)
+	assert.Empty(t, srv.PodName)
+
+	t.Setenv("POD_NAME", "gophprofile-worker-5f6d-abcde")
+	w, err := LoadWorker(requiredArgs)
+	require.NoError(t, err)
+	assert.Equal(t, "gophprofile-worker-5f6d-abcde", w.PodName)
+}

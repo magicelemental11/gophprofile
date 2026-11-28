@@ -11,12 +11,16 @@ secret:
     enabled: true
 
 server:
-  replicas: 2
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 4
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 500m, memory: 1Gi}
 
 worker:
+  autoscaling:
+    maxReplicas: 2
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: "1", memory: 1Gi}

@@ -19,10 +19,24 @@ secret:
   existingSecret: gophprofile-credentials
 
 server:
-  replicas: 3
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 10
+  pdb:
+    minAvailable: 1
+  topologySpreadConstraints:
+    - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+    - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway}
 
 worker:
-  replicas: 2
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 6
+  pdb:
+    minAvailable: 1
+  topologySpreadConstraints:
+    - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+    - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway}
 
 ingress:
   host: avatars.example.com

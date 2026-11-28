@@ -1,0 +1,22 @@
+{{- range $component := list "server" "worker" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $p := (index $.Values $component).pdb }}
+{{- if $p.enabled }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "gophprofile.componentName" $ctx }}
+  labels:
+    {{- include "gophprofile.componentLabels" $ctx | nindent 4 }}
+spec:
+  {{- if hasKey $p "minAvailable" }}
+  minAvailable: {{ $p.minAvailable }}
+  {{- else }}
+  maxUnavailable: {{ $p.maxUnavailable }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "gophprofile.selectorLabels" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}

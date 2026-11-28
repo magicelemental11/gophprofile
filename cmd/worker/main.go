@@ -39,7 +39,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	lg, err := logger.New(os.Stdout, cfg.LogLevel, serviceName)
+	lg, err := logger.New(os.Stdout, cfg.LogLevel, serviceName, cfg.PodName)
 	if err != nil {
 		log.Fatal(err)
 	}

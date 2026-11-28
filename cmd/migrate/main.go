@@ -23,7 +23,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	lg, err := logger.New(os.Stdout, cfg.LogLevel, serviceName)
+	lg, err := logger.New(os.Stdout, cfg.LogLevel, serviceName, "")
 	if err != nil {
 		log.Fatal(err)
 	}

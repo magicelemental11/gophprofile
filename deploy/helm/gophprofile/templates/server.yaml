@@ -24,7 +24,9 @@ metadata:
   labels:
     {{- include "gophprofile.componentLabels" $ctx | nindent 4 }}
 spec:
+  {{- if not .Values.server.autoscaling.enabled }}
   replicas: {{ .Values.server.replicas }}
+  {{- end }}
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -42,16 +44,14 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.server.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- include "gophprofile.topologySpread" $ctx | nindent 6 }}
       containers:
         - name: server
           {{- include "gophprofile.container" $ctx | nindent 10 }}
           env:
             - name: METRICS_ADDRESS
               value: ":9091"
-            {{- with .Values.server.goMemLimit }}
-            - name: GOMEMLIMIT
-              value: {{ . | quote }}
-            {{- end }}
+            {{- include "gophprofile.runtimeEnv" $ctx | nindent 12 }}
           ports:
             - name: http
               containerPort: 8080

@@ -21,7 +21,9 @@ metadata:
   labels:
     {{- include "gophprofile.componentLabels" $ctx | nindent 4 }}
 spec:
+  {{- if not .Values.worker.autoscaling.enabled }}
   replicas: {{ .Values.worker.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "gophprofile.selectorLabels" $ctx | nindent 6 }}
@@ -34,16 +36,14 @@ spec:
       terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      {{- include "gophprofile.topologySpread" $ctx | nindent 6 }}
       containers:
         - name: worker
           {{- include "gophprofile.container" $ctx | nindent 10 }}
           env:
             - name: METRICS_ADDRESS
               value: ":9092"
-            {{- with .Values.worker.goMemLimit }}
-            - name: GOMEMLIMIT
-              value: {{ . | quote }}
-            {{- end }}
+            {{- include "gophprofile.runtimeEnv" $ctx | nindent 12 }}
           ports:
             - name: metrics
               containerPort: 9092
