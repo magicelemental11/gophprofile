@@ -143,6 +143,62 @@ tests:
               description: "Prometheus cannot scrape server:9091."
               runbook_url: https://github.com/magicelemental11/gophprofile#servicedown
 
+  - name: a Kubernetes pod that stops answering fires ServiceDown
+    interval: 1m
+    input_series:
+      - series: 'up{job="gophprofile-server",namespace="gophprofile",service="gophprofile-server",instance="10.244.0.7:9091",pod="gophprofile-server-7d9f-abcde",app_kubernetes_io_part_of="gophprofile"}'
+        values: '1 1 0 0 0 0'
+      - series: 'up{job="kube-state-metrics",namespace="monitoring",instance="10.244.0.9:8080",pod="kube-state-metrics-0"}'
+        values: '0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: gophprofile-server
+              namespace: gophprofile
+              service: gophprofile-server
+              instance: 10.244.0.7:9091
+              pod: gophprofile-server-7d9f-abcde
+              app_kubernetes_io_part_of: gophprofile
+            exp_annotations:
+              summary: gophprofile-server is down
+              description: "Prometheus cannot scrape 10.244.0.7:9091."
+              runbook_url: https://github.com/magicelemental11/gophprofile#servicedown
+
+  - name: a Deployment scaled to zero fires ServiceDown
+    interval: 1m
+    input_series:
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics",instance="10.244.0.9:8080",namespace="gophprofile",deployment="gophprofile-worker"}'
+        values: '1 1 0 0 0 0'
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics",instance="10.244.0.9:8080",namespace="gophprofile",deployment="gophprofile-server"}'
+        values: '2 2 2 2 2 2'
+      - series: 'kube_deployment_status_replicas_available{job="kube-state-metrics",instance="10.244.0.9:8080",namespace="kube-system",deployment="metrics-server"}'
+        values: '0 0 0 0 0 0'
+      - series: 'kube_deployment_labels{job="kube-state-metrics",instance="10.244.0.9:8080",namespace="gophprofile",deployment="gophprofile-worker",label_app_kubernetes_io_part_of="gophprofile",label_app_kubernetes_io_component="worker"}'
+        values: '1 1 1 1 1 1'
+      - series: 'kube_deployment_labels{job="kube-state-metrics",instance="10.244.0.9:8080",namespace="gophprofile",deployment="gophprofile-server",label_app_kubernetes_io_part_of="gophprofile",label_app_kubernetes_io_component="server"}'
+        values: '1 1 1 1 1 1'
+      - series: 'kube_deployment_labels{job="kube-state-metrics",instance="10.244.0.9:8080",namespace="kube-system",deployment="metrics-server"}'
+        values: '1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: worker
+              namespace: gophprofile
+              deployment: gophprofile-worker
+            exp_annotations:
+              summary: worker is down
+              description: "No pod of gophprofile/gophprofile-worker is available."
+              runbook_url: https://github.com/magicelemental11/gophprofile#servicedown
+
   - name: messages in the DLQ fire DeadLetterQueueGrowing
     interval: 1m
     input_series:
@@ -223,7 +279,27 @@ tests:
           - exp_labels:
               severity: warning
               job: server
-              instance: server:9091
+            exp_annotations:
+              summary: Outbox events are not being published
+              description: "150 events wait in the outbox."
+              runbook_url: https://github.com/magicelemental11/gophprofile#outboxbacklog
+
+  - name: server replicas reporting the same outbox fire OutboxBacklog once
+    interval: 1m
+    input_series:
+      - series: 'outbox_pending_events{job="server",namespace="gophprofile",service="gophprofile-server",instance="10.244.0.7:9091",pod="gophprofile-server-7d9f-abcde"}'
+        values: '150x10'
+      - series: 'outbox_pending_events{job="server",namespace="gophprofile",service="gophprofile-server",instance="10.244.0.8:9091",pod="gophprofile-server-7d9f-fghij"}'
+        values: '150x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: OutboxBacklog
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: server
+              namespace: gophprofile
+              service: gophprofile-server
             exp_annotations:
               summary: Outbox events are not being published
               description: "150 events wait in the outbox."

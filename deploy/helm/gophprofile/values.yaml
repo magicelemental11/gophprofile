@@ -207,3 +207,18 @@ ingress:
   tls:
     enabled: false
     secretName: ""
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+  dashboards:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+    annotations:
+      grafana_folder: GophProfile

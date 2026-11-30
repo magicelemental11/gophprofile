@@ -72,3 +72,11 @@ ingress:
     cert-manager.io/cluster-issuer: letsencrypt
   tls:
     enabled: true
+
+metrics:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+  dashboards:
+    enabled: true

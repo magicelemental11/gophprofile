@@ -7,3 +7,5 @@ controller:
     externalTrafficPolicy: Local
   metrics:
     enabled: true
+    serviceMonitor:
+      enabled: true

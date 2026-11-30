@@ -39,7 +39,7 @@ KUBE_CONTEXT ?= docker-desktop
 KIND_NODE ?= desktop-control-plane
 INGRESS_NGINX_CHART_VERSION ?= 4.15.1
 METRICS_SERVER_CHART_VERSION ?= 3.14.0
-KUBE_PROMETHEUS_STACK_CHART_VERSION ?= 93.9.0
+KUBE_PROMETHEUS_STACK_CHART_VERSION ?= 94.2.0
 KUBECTL := kubectl --context $(KUBE_CONTEXT)
 HELM := helm --kube-context $(KUBE_CONTEXT)
 HELM_INSTALL := $(HELM) upgrade --install --wait --timeout 10m
@@ -71,18 +71,26 @@ k8s-image:
 	fi
 
 k8s-deps: k8s-namespace
-	$(HELM_INSTALL) gophprofile-deps deploy/helm/gophprofile-deps --namespace gophprofile-deps
+	$(HELM_INSTALL) gophprofile-deps deploy/helm/gophprofile-deps --namespace gophprofile-deps \
+		--set metrics.serviceMonitor.enabled=true
 
 k8s-deploy: k8s-namespace
 	$(HELM_INSTALL) gophprofile deploy/helm/gophprofile --namespace gophprofile \
 		-f deploy/helm/gophprofile/values-dev.yaml --set image.tag=$(VERSION)
 
 k8s-monitoring: k8s-check
+	@test -n "$$GRAFANA_ADMIN_PASSWORD" || { echo "GRAFANA_ADMIN_PASSWORD is empty: run make env or set it in .env" >&2; exit 1; }
+	$(KUBECTL) create namespace monitoring --dry-run=client -o yaml | $(KUBECTL) apply -f -
+	@$(KUBECTL) --namespace monitoring create secret generic grafana-admin --from-literal=admin-user=admin \
+		--from-literal=admin-password="$$GRAFANA_ADMIN_PASSWORD" --dry-run=client -o yaml | $(KUBECTL) apply -f -
 	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
 	$(HELM_INSTALL) monitoring prometheus-community/kube-prometheus-stack --version $(KUBE_PROMETHEUS_STACK_CHART_VERSION) \
-		--namespace monitoring --create-namespace -f deploy/k8s/monitoring-values.yaml
+		--namespace monitoring -f deploy/k8s/monitoring-values.yaml
 
-k8s-up: k8s-ingress k8s-metrics k8s-monitoring k8s-image k8s-deps k8s-deploy
+k8s-up:
+	$(MAKE) k8s-monitoring
+	$(MAKE) k8s-ingress k8s-metrics k8s-image k8s-deps
+	$(MAKE) k8s-deploy
 
 k8s-down: k8s-check
 	-$(HELM) uninstall gophprofile --namespace gophprofile --wait --timeout 10m
@@ -126,6 +134,7 @@ k8s-status: k8s-check
 	$(KUBECTL) get pods,svc,ingress,hpa,pvc --namespace gophprofile
 	$(KUBECTL) get pods,svc,pvc --namespace gophprofile-deps
 	$(KUBECTL) get svc --namespace ingress-nginx
+	$(KUBECTL) get pods --namespace monitoring
 
 k8s-load:
 	scripts/k8s-load.sh
@@ -151,11 +160,14 @@ test-integration:
 PROMETHEUS_IMAGE ?= prom/prometheus:v3.15.1
 
 ALERTMANAGER_IMAGE ?= prom/alertmanager:v0.34.2
+PROMETHEUS_RULES_MOUNTS := -v "$(CURDIR)/deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" \
+	-v "$(CURDIR)/deploy/prometheus/alerts_test.yml:/etc/prometheus/alerts_test.yml:ro" \
+	-v "$(CURDIR)/$(APP_CHART)/files/alerts.yml:/etc/prometheus/alerts.yml:ro"
 
 test-alerts:
-	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool $(PROMETHEUS_IMAGE) check config /rules/prometheus.yml
+	docker run --rm $(PROMETHEUS_RULES_MOUNTS) --entrypoint promtool $(PROMETHEUS_IMAGE) check config /etc/prometheus/prometheus.yml
 	docker run --rm -v "$(CURDIR)/deploy/alertmanager:/config:ro" --entrypoint amtool $(ALERTMANAGER_IMAGE) check-config /config/alertmanager.yml
-	docker run --rm -v "$(CURDIR)/deploy/prometheus:/rules:ro" --entrypoint promtool $(PROMETHEUS_IMAGE) test rules /rules/alerts_test.yml
+	docker run --rm $(PROMETHEUS_RULES_MOUNTS) --entrypoint promtool $(PROMETHEUS_IMAGE) test rules /etc/prometheus/alerts_test.yml
 
 cover:
 	go test -race -coverprofile=cover.out $$(go list ./... | grep -v /cmd/)

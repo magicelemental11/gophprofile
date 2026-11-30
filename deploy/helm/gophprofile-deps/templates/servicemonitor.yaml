@@ -21,6 +21,14 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ .Values.metrics.serviceMonitor.interval }}
+    - port: metrics
+      path: /metrics/detailed
+      params:
+        family: [queue_coarse_metrics, queue_consumer_count]
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      relabelings:
+        - targetLabel: job
+          replacement: {{ include "deps.fullname" . }}-rabbitmq-queues
 {{- end }}
 {{- if .Values.minio.enabled }}
 {{- $ctx := dict "root" . "component" "minio" }}

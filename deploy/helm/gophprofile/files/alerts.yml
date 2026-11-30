@@ -37,13 +37,24 @@ groups:
           runbook_url: https://github.com/magicelemental11/gophprofile#httphigherrorrate
 
       - alert: ServiceDown
-        expr: up{job=~"server|worker"} == 0
+        expr: |
+          up{namespace="",job=~"server|worker"} == 0
+            or up{app_kubernetes_io_part_of="gophprofile"} == 0
+            or
+          max by (namespace, deployment, job) (
+            label_replace(
+              kube_deployment_status_replicas_available
+                * on (namespace, deployment) group_left (label_app_kubernetes_io_component)
+              kube_deployment_labels{label_app_kubernetes_io_part_of="gophprofile",label_app_kubernetes_io_component=~"server|worker"},
+              "job", "$1", "label_app_kubernetes_io_component", "(.+)"
+            )
+          ) == 0
         for: 1m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.job }} is down"
-          description: "Prometheus cannot scrape {{ $labels.instance }}."
+          description: "{{ with $labels.instance }}Prometheus cannot scrape {{ . }}.{{ else }}No pod of {{ $labels.namespace }}/{{ $labels.deployment }} is available.{{ end }}"
           runbook_url: https://github.com/magicelemental11/gophprofile#servicedown
 
       - alert: DeadLetterQueueGrowing
@@ -68,7 +79,7 @@ groups:
           runbook_url: https://github.com/magicelemental11/gophprofile#processingbacklog
 
       - alert: OutboxBacklog
-        expr: outbox_pending_events > 100
+        expr: max without (instance, pod) (outbox_pending_events) > 100
         for: 5m
         labels:
           severity: warning

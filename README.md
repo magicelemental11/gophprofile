@@ -66,7 +66,7 @@ MinIO запускается из образа `pgsty/minio` — официал�
 
 ## Запуск в Kubernetes
 
-Локальный кластер — Kubernetes из Docker Desktop (4.90, Kubernetes 1.36.1, режим kind, один узел): Settings → Kubernetes → Enable Kubernetes. Docker Desktop нужно дать не меньше 4 CPU и 8 ГБ памяти (Settings → Resources): kube-prometheus-stack прожорлив. Нужны `kubectl` и `helm`. В кластере уже есть StorageClass `standard` и сеть kindnet, которая применяет NetworkPolicy; pod CIDR — `10.244.0.0/16`. LoadBalancer-сервисы Docker Desktop отдаёт на `localhost`, а `gophprofile.localhost` резолвится в 127.0.0.1 без правки `/etc/hosts`.
+Локальный кластер — Kubernetes из Docker Desktop (4.90, Kubernetes 1.36.1, режим kind, один узел): Settings → Kubernetes → Enable Kubernetes. Docker Desktop нужно дать не меньше 4 CPU и 8 ГБ памяти (Settings → Resources): kube-prometheus-stack прожорлив. Нужны `kubectl` и `helm`. Перед первым запуском выполните `make env`, чтобы создать `.env` с паролем Grafana (если файла ещё нет). В кластере уже есть StorageClass `standard` и сеть kindnet, которая применяет NetworkPolicy; pod CIDR — `10.244.0.0/16`. LoadBalancer-сервисы Docker Desktop отдаёт на `localhost`, а `gophprofile.localhost` резолвится в 127.0.0.1 без правки `/etc/hosts`.
 
 ```sh
 make k8s-up       # всё по порядку
@@ -82,7 +82,7 @@ make k8s-down     # удалить релизы приложения и зави
 | `k8s-image` | собирает `gophprofile:<версия>` и загружает его в узел кластера (`ctr images import`): кластер Docker Desktop в режиме kind не видит образы из классического хранилища Docker |
 | `k8s-deps` | PostgreSQL, RabbitMQ и MinIO чартом `deploy/helm/gophprofile-deps` в namespace `gophprofile-deps` |
 | `k8s-deploy` | приложение чартом `deploy/helm/gophprofile` с `values-dev.yaml` |
-| `k8s-monitoring` | kube-prometheus-stack 93.9.0 в namespace `monitoring` |
+| `k8s-monitoring` | kube-prometheus-stack 94.2.0 в namespace `monitoring`; устанавливается первым, так как остальным релизам нужны его CRD |
 
 Цели, которые обращаются к кластеру, проверяют текущий kube-контекст и падают, если он не `docker-desktop`, чтобы не задеплоить в чужой кластер. Для другого кластера переключите контекст (`kubectl config use-context <контекст>`) и передайте `KUBE_CONTEXT=<контекст>`. `k8s-image` без контейнера узла `desktop-control-plane` только собирает образ и предупреждает, что не загрузил его в кластер. После `make k8s-ingress` `curl http://gophprofile.localhost/` отвечает 404 от nginx — контроллер работает, Ingress приложения ещё не создан.
 
@@ -110,7 +110,7 @@ kubectl -n gophprofile-deps port-forward svc/gophprofile-deps-minio 9001        
 kubectl -n gophprofile-deps get secret gophprofile-deps -o jsonpath='{.data.rabbitmq-password}' | base64 -d
 ```
 
-ServiceMonitor для RabbitMQ и MinIO включаются `--set metrics.serviceMonitor.enabled=true`, когда в кластере есть CRD kube-prometheus-stack.
+`make k8s-deps` включает ServiceMonitor для RabbitMQ и MinIO (`--set metrics.serviceMonitor.enabled=true`). При ручной установке зависимостей без kube-prometheus-stack этот флаг не нужен.
 
 ### Приложение в кластере
 
@@ -202,6 +202,28 @@ curl http://gophprofile.localhost/health   # через Ingress — 200, баз�
 
 Метрики из namespace `monitoring` отдаются (`wget gophprofile-server.gophprofile.svc:9091/metrics`), а HTTP-порт сервера оттуда закрыт. Отрендеренные манифесты обоих чартов проверяет `make helm-scan` (`trivy config`, падает на HIGH и CRITICAL), он же идёт в CI после `make helm-check`. Оставшиеся замечания уровня MEDIUM — образы не из списка доверенных реестров trivy и эвристика, которая принимает `MAX_UPLOAD_SIZE` в ConfigMap за секрет.
 
+### Мониторинг в кластере
+
+Prometheus Operator подхватывает `ServiceMonitor` и `PrometheusRule` из всех namespace без привязки к метке релиза. В `values-dev.yaml` и `values-prod.yaml` чарта приложения включены `metrics.serviceMonitor.enabled`, `metrics.prometheusRule.enabled` и `metrics.dashboards.enabled`. В Prometheus → Status → Target health должны быть `UP` все реплики server и worker, RabbitMQ (включая `/metrics/detailed` для очередей), MinIO и ingress-nginx. Сбор метрик etcd, controller-manager, scheduler и kube-proxy выключен для локального kind.
+
+Остановите Compose, если он занимает локальные порты, и запустите в отдельных терминалах:
+
+```sh
+kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-prometheus 9090:9090
+kubectl -n monitoring port-forward svc/monitoring-kube-prometheus-alertmanager 9093:9093
+```
+
+В [Grafana](http://localhost:3000) войдите как `admin` с `GRAFANA_ADMIN_PASSWORD` из `.env` (`make k8s-monitoring` сохраняет его в Secret `grafana-admin`). В папке **GophProfile** — те же четыре дашборда, что в Compose; Service overview и RED фильтруются по namespace и поду, а Service overview показывает запросы по подам и реплики HPA. Панель OpenSearch требует отдельного стека логирования, которого базовая установка в K8s не поднимает. Для состояния кластера используйте встроенные **Kubernetes / Compute Resources / Namespace (Pods)** (выберите `gophprofile`) и **Node Exporter / Nodes**.
+
+[Prometheus](http://localhost:9090/alerts) вычисляет общие правила приложения, а kube-prometheus-stack уже включает `KubePodCrashLooping` и `KubeHpaMaxedOut` (15 минут). В локальном [Alertmanager](http://localhost:9093) алерты видны, но уведомления не отправляются: используется пустой приёмник.
+
+Проверка `ServiceDown` на локальном стенде: `kubectl -n gophprofile scale deployment/gophprofile-worker --replicas=0`, затем дождитесь `firing` в Prometheus (около двух минут). Верните воркер командой `kubectl -n gophprofile scale deployment/gophprofile-worker --replicas=1` и убедитесь, что алерт снят. При нуле реплик HPA не поднимает Deployment сам. Правило использует число доступных реплик, поскольку scrape-цель в этом случае исчезает.
+
+| Запросы по подам и HPA | Метрики подов кластера |
+|---|---|
+| ![Запросы и HPA](docs/img/k8s-traffic-hpa.png) | ![Ресурсы подов namespace gophprofile](docs/img/k8s-namespace-pods.png) |
+
 ## Наблюдаемость
 
 ```
@@ -273,7 +295,7 @@ Server и worker отдают `/metrics` (Prometheus и OpenMetrics с exemplars
 
 ### Дашборды
 
-В Grafana в папке GophProfile четыре дашборда (`deploy/grafana/dashboards`, подключаются provisioning-ом):
+В Grafana в папке GophProfile четыре дашборда (`deploy/helm/gophprofile/files/dashboards`, подключаются provisioning-ом; те же JSON чарт отдаёт Grafana в кластере):
 
 - **Service overview** — состояние targets, RPS, доля 5xx, p95, загрузки в минуту, очереди и DLQ, outbox, число сработавших алертов, последние ошибки из OpenSearch;
 - **RED** — rate, доля ошибок и p50/p95/p99 по `route` для HTTP и по операциям воркера, exemplars ведут в Jaeger;
@@ -300,7 +322,7 @@ OpenSearch запускается без security-плагина и слушае
 
 ### Алерты
 
-Правила — `deploy/prometheus/alerts.yml`, тесты на синтетических сериях — `deploy/prometheus/alerts_test.yml` (`make test-alerts`, promtool из образа Prometheus; то же в CI). Alertmanager (`deploy/alertmanager`) группирует по `alertname` и шлёт warning и critical разными маршрутами (`/alertmanager/warning`, `/alertmanager/critical`) в `alert-receiver` — эхо-сервер, который печатает каждый запрос: `docker compose logs -f alert-receiver`. На overview-дашборде — счётчик сработавших алертов и ссылка на Alertmanager.
+Правила — `deploy/helm/gophprofile/files/alerts.yml` (общие для compose и чарта), тесты на синтетических сериях — `deploy/prometheus/alerts_test.yml` (`make test-alerts`, promtool из образа Prometheus; то же в CI). Alertmanager (`deploy/alertmanager`) группирует по `alertname` и шлёт warning и critical разными маршрутами (`/alertmanager/warning`, `/alertmanager/critical`) в `alert-receiver` — эхо-сервер, который печатает каждый запрос: `docker compose logs -f alert-receiver`. На overview-дашборде — счётчик сработавших алертов и ссылка на Alertmanager.
 
 Проверить вживую:
 
@@ -330,7 +352,7 @@ p95 загрузки больше 5 секунд 2 минуты подряд. О
 
 #### ServiceDown
 
-Prometheus не может снять метрики server или worker минуту. `docker compose ps`, `docker compose logs server worker`: процессы завершаются при потере RabbitMQ и перезапускаются Compose.
+Prometheus минуту не может снять метрики server или worker, либо у Deployment нет доступных реплик. В K8s проверьте `kubectl -n gophprofile get deploy,pods` и логи проблемного пода. В Compose — `docker compose ps` и `docker compose logs server worker`: процессы завершаются при потере RabbitMQ и перезапускаются Compose.
 
 #### DeadLetterQueueGrowing
 
