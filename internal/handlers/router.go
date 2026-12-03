@@ -16,6 +16,7 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
+	apidocs "github.com/magicelemental11/gophprofile/api"
 	"github.com/magicelemental11/gophprofile/internal/domain"
 	"github.com/magicelemental11/gophprofile/internal/health"
 )
@@ -25,6 +26,8 @@ const (
 	unmatchedRoute = "unmatched"
 	livezPath      = "/livez"
 	readyzPath     = "/readyz"
+	openAPIPath    = "/openapi.yaml"
+	swaggerPath    = "/swagger/"
 )
 
 // RequestObserver records served requests for monitoring.
@@ -53,6 +56,10 @@ type Deps struct {
 
 // NewRouter builds the HTTP handler with all routes and middleware.
 func NewRouter(d Deps) http.Handler {
+	return otelhttp.NewHandler(routes(d), "http.server", otelhttp.WithFilter(traced))
+}
+
+func routes(d Deps) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(
 		middleware.RequestID,
@@ -69,6 +76,11 @@ func NewRouter(d Deps) http.Handler {
 	r.Get("/health", health.Handler(d.Logger, d.Health, health.Timeout))
 	r.Get(livezPath, health.Live())
 	r.Get(readyzPath, health.Ready(d.Logger, d.Health, health.Timeout, d.Stopping))
+	r.Group(func(r chi.Router) {
+		r.Use(rateLimit(d.Security.RateLimitRPS, time.Second))
+		r.Get(openAPIPath, apidocs.OpenAPI)
+		r.Get(swaggerPath, apidocs.SwaggerUI)
+	})
 
 	uploads := d.Uploads
 	if uploads == nil {
@@ -92,15 +104,15 @@ func NewRouter(d Deps) http.Handler {
 	if d.Web != nil {
 		(&webHandler{api: h, web: d.Web}).mount(r, uploadLimit)
 	}
-	return otelhttp.NewHandler(r, "http.server", otelhttp.WithFilter(traced))
+	return r
 }
 
 func traced(r *http.Request) bool {
-	return r.URL.Path != "/health" && !isProbe(r) && !strings.HasPrefix(r.URL.Path, "/web/static/")
+	return r.URL.Path != "/health" && !quietPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/web/static/")
 }
 
-func isProbe(r *http.Request) bool {
-	return r.URL.Path == livezPath || r.URL.Path == readyzPath
+func quietPath(path string) bool {
+	return path == livezPath || path == readyzPath || path == openAPIPath || path == swaggerPath
 }
 
 func traceRequests(next http.Handler) http.Handler {
@@ -126,7 +138,7 @@ func observeRequests(log *slog.Logger, obs RequestObserver) func(http.Handler) h
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if isProbe(r) {
+			if quietPath(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}

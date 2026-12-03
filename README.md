@@ -414,59 +414,17 @@ make run-worker
 
 ## API
 
-Ошибки возвращаются как `{"error": "...", "details": "..."}`. Поддерживаемые форматы — JPEG, PNG, WebP; размеры — `original`, `100x100`, `300x300`.
-
-Загрузка (multipart, поле `file`, до 10 МБ):
+[OpenAPI 3.1](api/openapi.yaml) раздаётся сервером на `/openapi.yaml`. Интерактивная документация — [Swagger UI в Kubernetes](http://gophprofile.localhost/swagger/) или [в Compose](http://localhost:8080/swagger/). Браузеру нужен доступ к `cdn.jsdelivr.net` для загрузки Swagger UI. Чтобы проверить загрузку, откройте `POST /api/v1/avatars` → **Try it out**, заполните `X-User-ID` и выберите файл.
 
 ```sh
 curl -i -F file=@cat.png -H 'X-User-ID: gopher@example.com' http://localhost:8080/api/v1/avatars
-# 201 {"id":"…","user_id":"gopher@example.com","url":"/api/v1/avatars/…","status":"processing","created_at":"…"}
-# 400 {"error":"Invalid file format","details":"Supported formats: jpeg, png, webp"}
-# 413 {"error":"File too large","max_size":10485760}
-```
-
-Картинка по id, с выбором размера и формата (по умолчанию — оригинал в исходном формате; ответы с `ETag` и `Cache-Control: public, max-age=86400`, поддерживаются `If-None-Match` → 304 без чтения файла и `HEAD`):
-
-```sh
-curl -o avatar.png http://localhost:8080/api/v1/avatars/{id}
-curl -o thumb.webp 'http://localhost:8080/api/v1/avatars/{id}?size=100x100&format=webp'
-```
-
-Текущий (последний загруженный) аватар пользователя; если его нет — PNG-заглушка. Он меняется после каждой загрузки и удаления, поэтому отдаётся с `Cache-Control: no-cache`: браузер каждый раз сверяет `ETag` и получает 304, пока аватар тот же:
-
-```sh
-curl -o me.jpg 'http://localhost:8080/api/v1/users/gopher@example.com/avatar?size=300x300'
-```
-
-Метаданные и список аватаров пользователя (новые первыми):
-
-```sh
-curl http://localhost:8080/api/v1/avatars/{id}/metadata
-# {"id":"…","user_id":"…","file_name":"cat.png","mime_type":"image/png","size":1024,
-#  "dimensions":{"width":640,"height":480},
-#  "thumbnails":[{"size":"100x100","url":"/api/v1/avatars/…?size=100x100"}, …],
-#  "status":"ready","url":"/api/v1/avatars/…","created_at":"…","updated_at":"…"}
-curl http://localhost:8080/api/v1/users/gopher@example.com/avatars
-```
-
-`status`: `processing` — миниатюры ещё строятся, `ready` — готовы, `failed` — не удалось загрузить или обработать.
-
-Удаление — только своих аватаров (`X-User-ID` должен совпадать с владельцем):
-
-```sh
-curl -i -X DELETE -H 'X-User-ID: gopher@example.com' http://localhost:8080/api/v1/avatars/{id}
+curl -o thumb.webp 'http://localhost:8080/api/v1/users/gopher@example.com/avatar?size=100x100&format=webp'
 curl -i -X DELETE -H 'X-User-ID: gopher@example.com' http://localhost:8080/api/v1/users/gopher@example.com/avatar
-# 204; чужой — 403 {"error":"Forbidden","details":"You can only delete your own avatars"}; нет такого — 404
 ```
 
-Состояние зависимостей (200 или 503 `degraded`; подробности ошибки — в логе сервера):
+## Circuit breaker
 
-```sh
-curl http://localhost:8080/health
-# {"status":"ok","components":{"broker":"ok","database":"ok","storage":"ok"}}
-```
-
-Вызовы MinIO (server и worker) и публикация событий в RabbitMQ идут через circuit breaker ([sony/gobreaker](https://github.com/sony/gobreaker)). Он открывается, если за 10 секунд было не меньше 5 вызовов и половина из них — сбои, или после 5 сбоев подряд, сколько бы они ни длились (клиент MinIO сам повторяет запрос несколько секунд, и в 10-секундное окно их помещается меньше пяти); «нет такого объекта» и отменённые клиентом запросы сбоем не считаются. Пока breaker открыт, запросы к картинкам, загрузка и удаление сразу получают 503 `{"error":"Service temporarily unavailable"}` с `Retry-After: 15`, а не ждут таймаутов и ретраев клиента MinIO; в метриках загрузка считается как `status="error"`. Через 15 секунд breaker пропускает до 3 пробных вызовов: успешные закрывают его, сбой открывает снова. Relay при открытом breaker не трогает брокер, события остаются в outbox до следующей попытки. Проверка зависимостей в `/health` идёт мимо breaker, чтобы показывать состояние самого MinIO и не держать breaker открытым. Смена состояния пишется в лог (открытие — `WARN`) и в метрики `circuit_breaker_*`. PostgreSQL не оборачивается: без БД сервис бесполезен, у пула pgx свои таймауты.
+Вызовы MinIO (server и worker) и публикация событий в RabbitMQ идут через circuit breaker ([sony/gobreaker](https://github.com/sony/gobreaker)). Он открывается, если за 10 секунд было не меньше 5 вызовов и половина из них — сбои, или после 5 сбоев подряд, сколько бы они ни длились (клиент MinIO сам повторяет запрос несколько секунд, и в 10-секундное окно их помещается меньше пяти); «нет такого объекта» и отменённые клиентом запросы сбоем не считаются. Пока breaker открыт, запросы на чтение и запись изображений в MinIO сразу получают 503 `{"error":"Service temporarily unavailable"}` с `Retry-After: 15`, а не ждут таймаутов и ретраев клиента MinIO; в метриках загрузка считается как `status="error"`. Через 15 секунд breaker пропускает до 3 пробных вызовов: успешные закрывают его, сбой открывает снова. Relay при открытом breaker не трогает брокер, события остаются в outbox до следующей попытки. Проверка зависимостей в `/health` идёт мимо breaker, чтобы показывать состояние самого MinIO и не держать breaker открытым. Смена состояния пишется в лог (открытие — `WARN`) и в метрики `circuit_breaker_*`. PostgreSQL не оборачивается: без БД сервис бесполезен, у пула pgx свои таймауты.
 
 ## Веб-интерфейс
 
