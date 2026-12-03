@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"sync"
 	"time"
@@ -54,7 +55,34 @@ type Broker struct {
 
 // Dial connects to RabbitMQ and declares the topology.
 func Dial(addr string) (*Broker, error) {
-	conn, err := amqp.Dial(addr)
+	return dial(context.Background(), addr)
+}
+
+func dial(ctx context.Context, addr string) (*Broker, error) {
+	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
+	defer cancel()
+	var cleanup func()
+	ready := false
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+	conn, err := amqp.DialConfig(addr, amqp.Config{Dial: func(network, endpoint string) (net.Conn, error) {
+		var d net.Dialer
+		socket, err := d.DialContext(ctx, network, endpoint)
+		if err != nil {
+			return nil, err
+		}
+		stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
+		cleanup = func() {
+			stop()
+			if !ready {
+				_ = socket.Close()
+			}
+		}
+		return socket, nil
+	}})
 	if err != nil {
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
@@ -64,17 +92,15 @@ func Dial(addr string) (*Broker, error) {
 	}
 	ch, err := conn.Channel()
 	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("open channel: %w", err)
 	}
 	if err := declareTopology(ch); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	if err := ch.Confirm(false); err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("enable confirms: %w", err)
 	}
+	ready = true
 	return &Broker{conn: conn, pub: ch}, nil
 }
 
@@ -111,7 +137,7 @@ func declareTopology(ch *amqp.Channel) error {
 
 // Close closes the connection together with all channels and consumers on it.
 func (b *Broker) Close() error {
-	return b.conn.Close()
+	return b.conn.CloseDeadline(time.Now().Add(confirmTimeout))
 }
 
 // Ping reports whether the connection is alive.
@@ -182,7 +208,12 @@ func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Hand
 	if err != nil {
 		return fmt.Errorf("open channel: %w", err)
 	}
-	defer func() { _ = ch.Close() }()
+	closeChannel := true
+	defer func() {
+		if closeChannel {
+			_ = ch.Close()
+		}
+	}()
 	if err := ch.Qos(prefetch, 0, false); err != nil {
 		return fmt.Errorf("set qos: %w", err)
 	}
@@ -196,6 +227,9 @@ func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Hand
 	for range prefetch {
 		wg.Go(func() {
 			for d := range deliveries {
+				if ctx.Err() != nil {
+					return
+				}
 				handle(ctx, queue, d, h)
 			}
 		})
@@ -211,17 +245,24 @@ func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Hand
 		if ctx.Err() == nil {
 			return fmt.Errorf("consume %s: delivery channel closed", queue)
 		}
-		return nil
 	case <-ctx.Done():
 	}
-	_ = ch.Cancel(tag, false)
+
+	closeChannel = false
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = ch.Cancel(tag, false)
+		<-done
+		_ = ch.Close()
+	}()
 	timer := time.NewTimer(drainTimeout)
 	defer timer.Stop()
 	select {
-	case <-done:
+	case <-closed:
 		return nil
 	case <-timer.C:
-		return fmt.Errorf("consume %s: handlers did not finish in %s", queue, drainTimeout)
+		return fmt.Errorf("consume %s: shutdown exceeded %s", queue, drainTimeout)
 	}
 }
 

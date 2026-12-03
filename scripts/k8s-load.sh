@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Loads the cluster through the ingress to make the HPA scale the server: steady uploads and
-# parallel reads of thumbnails, originals and metadata. All requests come from one IP, which every
-# replica limits to 100 requests per second and 10 uploads per minute; the default pace stays under
-# that at two replicas. Prints the count of each status code at the end.
-#
-#   scripts/k8s-load.sh                                     five minutes against gophprofile.localhost
-#   WORKERS=8 scripts/k8s-load.sh                           up to four replicas, 429 until they start
-#   BASE_URL=https://avatars.example.com DURATION=600 scripts/k8s-load.sh
 set -euo pipefail
 
 BASE=${BASE_URL:-http://gophprofile.localhost}
@@ -21,7 +13,7 @@ codes=$(mktemp)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -f "$codes" "$codes".*' EXIT
 
 upload() {
-  curl -s -w '\n%{http_code}' -H "X-User-ID: k8s-load-$1" -F "file=@$IMAGE" "$BASE/api/v1/avatars"
+  curl -s --connect-timeout 3 --max-time 10 -w '\n%{http_code}' -H "X-User-ID: k8s-load-$1" -F "file=@$IMAGE" "$BASE/api/v1/avatars"
 }
 
 ids=()
@@ -49,7 +41,7 @@ reader() {
     for u in "${urls[@]}"; do args+=(-o /dev/null "$u"); n=$((n + 1)); done
   done
   while [ "$SECONDS" -lt "$end" ]; do
-    curl -s --rate "$RATE/s" -w '%{http_code}\n' "${args[@]}" >>"$codes.$1" || true
+    curl -s --connect-timeout 3 --max-time 10 --rate "$RATE/s" -w '%{http_code} %{exitcode}\n' "${args[@]}" >>"$codes.$1" || true
   done
 }
 
@@ -57,8 +49,11 @@ uploader() {
   local i=0
   while [ "$SECONDS" -lt "$end" ]; do
     i=$((i + 1))
-    { upload "$((i % 3 + 1))" || printf "\n000"; } | tail -n 1 >>"$codes.up"
-    echo >>"$codes.up"
+    if resp=$(upload "$((i % 3 + 1))"); then
+      printf '%s 0\n' "${resp##*$'\n'}" >>"$codes.up"
+    else
+      printf '000 %s\n' "$?" >>"$codes.up"
+    fi
     sleep "$UPLOAD_PAUSE"
   done
 }
@@ -72,5 +67,5 @@ while [ "$SECONDS" -lt "$end" ]; do
 done
 wait
 
-echo "status codes:"
+echo "HTTP status / curl exit code:"
 cat "$codes".* | grep . | sort | uniq -c | sort -rn

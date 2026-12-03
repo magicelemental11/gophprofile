@@ -167,6 +167,10 @@ func (w *Worker) retry(ctx context.Context, op string, log *slog.Logger, fn func
 			break
 		}
 		delay := backoff(attempt)
+		var unavailable *domain.UnavailableError
+		if errors.As(err, &unavailable) {
+			delay = max(delay, unavailable.RetryAfter)
+		}
 		w.metrics.Retried(op)
 		log.WarnContext(ctx, "attempt failed, retrying", slog.Int("attempt", attempt+1), slog.Duration("delay", delay), slog.Any("error", err))
 		trace.SpanFromContext(ctx).AddEvent("retry", trace.WithAttributes(

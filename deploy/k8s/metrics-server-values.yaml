@@ -1,2 +1,4 @@
 args:
   - --kubelet-insecure-tls
+resources:
+  limits: {cpu: 500m, memory: 384Mi}

@@ -143,6 +143,33 @@ func TestHalfOpenClosesAfterSuccesses(t *testing.T) {
 	})
 }
 
+func TestLateSuccessDoesNotResetNewFailureStreak(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBreaker(t)
+		release, done := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			_ = b.Do(func() error { <-release; return nil })
+		}()
+		synctest.Wait()
+
+		fail(b, 5, errDown)
+		time.Sleep(16 * time.Second)
+		fail(b, 3, nil)
+		for range 4 {
+			time.Sleep(11 * time.Second)
+			fail(b, 1, errDown)
+		}
+		assert.Equal(t, StateClosed, b.State())
+
+		close(release)
+		<-done
+		time.Sleep(11 * time.Second)
+		fail(b, 1, errDown)
+		assert.Equal(t, StateOpen, b.State())
+	})
+}
+
 func TestHalfOpenReopensOnFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := newBreaker(t)

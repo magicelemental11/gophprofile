@@ -331,6 +331,9 @@ tests:
       - eval_time: 1m45s
         alertname: CircuitBreakerOpen
         exp_alerts: []
+      - eval_time: 2m30s
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
       - eval_time: 3m30s
         alertname: CircuitBreakerOpen
         exp_alerts:

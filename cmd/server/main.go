@@ -93,11 +93,7 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
-	broker, err := rabbitmq.Dial(cfg.AMQPURL)
-	if err != nil {
-		return fmt.Errorf("broker: %w", err)
-	}
-	defer func() { _ = broker.Close() }()
+	broker := &rabbitmq.Publisher{}
 
 	m := metrics.New()
 	err = m.Register(
@@ -114,6 +110,11 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler(), nil) }()
 
 	relayCtx, stopRelay := context.WithCancel(context.WithoutCancel(ctx))
+	brokerDone := make(chan struct{})
+	go func() {
+		defer close(brokerDone)
+		broker.Maintain(relayCtx, cfg.AMQPURL, lg)
+	}()
 	relayDone := make(chan struct{})
 	go func() {
 		service.NewRelay(repo, broker, brokerBreaker, lg, relayInterval).Run(relayCtx)
@@ -122,6 +123,7 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	defer func() {
 		stopRelay()
 		<-relayDone
+		<-brokerDone
 	}()
 
 	var stopping atomic.Bool
@@ -148,7 +150,6 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 		WriteTimeout:      ioTimeout,
 		IdleTimeout:       idleTimeout,
 	}
-	closed := broker.NotifyClose()
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	lg.InfoContext(ctx, "server started", slog.String("address", cfg.Address), slog.String("metrics_address", cfg.MetricsAddress))
@@ -159,11 +160,6 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 		return err
 	case err := <-metricsErr:
 		runErr = err
-	case amqpErr, ok := <-closed:
-		runErr = errors.New("broker connection closed")
-		if ok {
-			runErr = fmt.Errorf("broker connection lost: %w", amqpErr)
-		}
 	case <-ctx.Done():
 	}
 	stopping.Store(true)

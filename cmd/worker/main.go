@@ -30,8 +30,9 @@ import (
 var version = "dev"
 
 const (
-	serviceName  = "gophprofile-worker"
-	flushTimeout = 5 * time.Second
+	serviceName     = "gophprofile-worker"
+	flushTimeout    = 5 * time.Second
+	shutdownTimeout = 25 * time.Second
 )
 
 func main() {
@@ -139,9 +140,16 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	stopping.Store(true)
 	lg.InfoContext(ctx, "stopping consumers")
 	cancel()
+	timer := time.NewTimer(shutdownTimeout)
+	defer timer.Stop()
 	for range queues {
-		if err := <-errCh; err != nil && runErr == nil {
-			runErr = err
+		select {
+		case err := <-errCh:
+			if err != nil && runErr == nil {
+				runErr = err
+			}
+		case <-timer.C:
+			return errors.Join(runErr, fmt.Errorf("consumer shutdown exceeded %s", shutdownTimeout))
 		}
 	}
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {

@@ -51,6 +51,7 @@ spec:
             httpGet:
               path: /livez
               port: metrics
+            initialDelaySeconds: 3
             periodSeconds: 2
             failureThreshold: 30
           livenessProbe:

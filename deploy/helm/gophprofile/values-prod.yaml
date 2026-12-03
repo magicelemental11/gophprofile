@@ -33,9 +33,7 @@ networkPolicy:
       ports:
         - {protocol: TCP, port: 443}
       to:
-        - ipBlock:
-            cidr: 0.0.0.0/0
-            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]
+        - ipBlock: {cidr: 192.0.2.10/32}
     otlp:
       enabled: true
       to:

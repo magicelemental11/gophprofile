@@ -81,8 +81,9 @@ k8s-deploy: k8s-namespace
 k8s-monitoring: k8s-check
 	@test -n "$$GRAFANA_ADMIN_PASSWORD" || { echo "GRAFANA_ADMIN_PASSWORD is empty: run make env or set it in .env" >&2; exit 1; }
 	$(KUBECTL) create namespace monitoring --dry-run=client -o yaml | $(KUBECTL) apply -f -
-	@$(KUBECTL) --namespace monitoring create secret generic grafana-admin --from-literal=admin-user=admin \
-		--from-literal=admin-password="$$GRAFANA_ADMIN_PASSWORD" --dry-run=client -o yaml | $(KUBECTL) apply -f -
+	@bash -o pipefail -c 'printf "admin-user=admin\nadmin-password=%s\n" "$$GRAFANA_ADMIN_PASSWORD" | \
+		$(KUBECTL) --namespace monitoring create secret generic grafana-admin --from-env-file=/dev/stdin \
+		--dry-run=client -o yaml | $(KUBECTL) apply -f -'
 	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts --force-update
 	$(HELM_INSTALL) monitoring prometheus-community/kube-prometheus-stack --version $(KUBE_PROMETHEUS_STACK_CHART_VERSION) \
 		--namespace monitoring -f deploy/k8s/monitoring-values.yaml

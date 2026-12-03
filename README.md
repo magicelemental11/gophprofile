@@ -105,7 +105,7 @@ curl -fsS http://gophprofile.localhost/health
 ### Values, обновление и откат
 
 - **Dev**: `values-dev.yaml` задаёт адреса сервисов в `gophprofile-deps`, `TRUSTED_PROXIES` для kind и Ingress `gophprofile.localhost`. `secret.fromDeps.enabled` читает `gophprofile-deps` Secret через Helm `lookup`, чтобы собрать переменные для приложения. Secret зависимостей генерируется при первом запуске; при обновлении переиспользуется. Оставляйте его вместе с PVC.
-- **Prod**: `values-prod.yaml` — пример для внешних PostgreSQL, RabbitMQ и S3. Подставьте адреса, CIDR и порты egress, доверенные сети контроллера, настройки OTLP, DNS, TLS и issuer cert-manager. До установки создайте в namespace приложения `secret.existingSecret` (по умолчанию `gophprofile-credentials`) с ключами `DATABASE_DSN`, `AMQP_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, например через Sealed Secrets или External Secrets. При пустом `image.tag` чарт берёт `appVersion`: workflow публикует тег образа `1.0.0` при пуше Git-тега `v1.0.0`. Убедитесь, что образ доступен узлам; можно явно задать уже опубликованный `image.tag`. Когда namespace, Secret, Ingress-контроллер, metrics-server и CRD мониторинга готовы, установите приложение с вашими настройками поверх prod values:
+- **Prod**: `values-prod.yaml` — пример для внешних PostgreSQL, RabbitMQ и S3. Подставьте адреса, разрешённые CIDR и порты зависимостей (включая S3 endpoint или egress-прокси), доверенные сети контроллера, настройки OTLP, DNS, TLS и issuer cert-manager. До установки создайте в namespace приложения `secret.existingSecret` (по умолчанию `gophprofile-credentials`) с ключами `DATABASE_DSN`, `AMQP_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, например через Sealed Secrets или External Secrets. При пустом `image.tag` чарт берёт `appVersion`: workflow публикует тег образа `1.0.0` при пуше Git-тега `v1.0.0`. Убедитесь, что образ доступен узлам; можно явно задать уже опубликованный `image.tag`. Когда namespace, Secret, Ingress-контроллер, metrics-server и CRD мониторинга готовы, установите приложение с вашими настройками поверх prod values:
 
 ```sh
 helm upgrade --install gophprofile deploy/helm/gophprofile -n gophprofile \
@@ -156,6 +156,23 @@ kubectl -n gophprofile delete job gophprofile-migrate
 | Под работает, но запросы к зависимости зависают | Сверьте `kubectl get networkpolicy -A`, метки namespace и подов, DNS и порты с `networkPolicy.egress.*.to` и политиками зависимостей. Тестируйте из сетевого namespace проблемного пода через `kubectl -n gophprofile debug <pod> --profile=restricted --image=busybox:1.36 -it -- sh`, затем `nslookup` и `nc -w 4 -z` на нужный адрес и порт. `port-forward` не проверяет этот сетевой путь. |
 | 404 от nginx / HPA без метрик | Проверьте host Ingress и endpoints Service (`kubectl -n gophprofile get endpointslices`); для HPA — `kubectl top pods -n gophprofile` и `kubectl -n kube-system logs deploy/metrics-server`. |
 
+#### Проверка NetworkPolicy
+
+```sh
+kubectl -n default run verify-gophprofile-netpol --restart=Never --image=busybox:1.36 -i --rm --command -- sh -c '
+  for target in gophprofile-server.gophprofile.svc.cluster.local:80 gophprofile-deps-postgres.gophprofile-deps.svc.cluster.local:5432; do
+    nslookup "${target%:*}" >/dev/null || exit 1
+    time nc -w 4 -z "${target%:*}" "${target##*:}"
+    echo "$target exit=$?"
+  done'
+kubectl -n gophprofile exec deploy/gophprofile-server -- nc -w 4 -z gophprofile-deps-postgres.gophprofile-deps.svc.cluster.local 5432
+kubectl -n gophprofile exec deploy/gophprofile-worker -- nc -w 4 -z 1.1.1.1 443
+kubectl -n gophprofile auth can-i get secrets --as=system:serviceaccount:gophprofile:gophprofile-server
+curl -fsS http://gophprofile.localhost/health
+```
+
+Из `default` DNS отвечает, но оба подключения истекают через 4 секунды. Server подключается к PostgreSQL, worker не может выйти в интернет. Проверка ServiceAccount возвращает `no`, а через Ingress `/health` возвращает `status: ok`. Метрики при этом доступны Prometheus (проверьте Targets).
+
 ## API
 
 [OpenAPI 3.1](api/openapi.yaml) раздаётся на `/openapi.yaml`. Интерактивная документация — [Swagger UI в Kubernetes](http://gophprofile.localhost/swagger/) и [в Compose](http://localhost:8080/swagger/). Браузеру нужен доступ к `cdn.jsdelivr.net`.
@@ -199,6 +216,8 @@ WORKERS=8 make k8s-load                  # трафик и тестовые ав
 kubectl -n gophprofile get hpa -w       # в другом терминале
 kubectl -n gophprofile top pods
 ```
+
+По умолчанию нагрузка идёт 5 минут; длительность задаёт `DURATION` (секунды), адрес — `BASE_URL`. Скрипту нужен curl 7.75 или новее. В итоговой сводке первая колонка — число ответов, вторая — HTTP-код, третья — код завершения curl.
 
 При росте CPU или памяти относительно requests HPA добавляет реплики server, после спада ждёт 5 минут перед уменьшением. Возможны 429, пока новых реплик ещё нет. Панели **Requests by pod** и **Replicas and HPA** показывают перераспределение трафика.
 
@@ -269,7 +288,7 @@ Warning: больше 100 ожидающих событий в outbox 5 мину
 
 #### CircuitBreakerOpen
 
-Critical: за последнюю минуту breaker был `open` хотя бы раз и ни разу не был `closed`, условие держится 15 секунд. Проверьте зависимость по метке `name`, `/health` и логи переходов; отказ S3 даёт быстрый 503, отказ публикации оставляет события в outbox. После восстановления зависимости breaker закрывается без перезапуска при успешных пробных вызовах.
+Critical: за последнюю минуту breaker был `open` хотя бы раз и ни разу не был `closed`, и это условие держится ещё минуту. Так алерт ловит повторные открытия и не срабатывает на короткий сбой или ожидание без трафика в `half-open`. Проверьте зависимость по метке `name`, `/health` и логи переходов. Открытый breaker S3 даёт быстрый 503; при отказе публикации события остаются в outbox, сервер переподключается к RabbitMQ без перезапуска. Breaker закрывается после успешных пробных вызовов.
 
 #### Алерты Kubernetes
 
@@ -292,7 +311,7 @@ Critical: за последнюю минуту breaker был `open` хотя б
 | Circuit breaker | S3 и публикация в RabbitMQ: открывается после 5 последовательных сбоев или при ≥50% сбоев из ≥5 вызовов за 10 с. Через 15 с пропускает до 3 пробных вызовов; при открытом breaker relay сохраняет события в outbox. | `internal/breaker`, адаптеры `internal/storage/s3` и `internal/broker/rabbitmq` |
 | Rate limiting | По IP: `RATE_LIMIT_RPS` для API, `UPLOAD_RATE_LIMIT` для загрузок через API и веб суммарно, 429 с `Retry-After`. Счётчик **на реплику**, общий предел зависит от балансировки и HPA. `X-Forwarded-For` учитывается только от доверенного прокси; локальный LoadBalancer может подменять IP клиента адресом сети Docker. | `internal/handlers/security.go`, `TRUSTED_PROXIES`, политики ingress |
 | Ошибки API | Доменные ошибки отображаются в HTTP-коды (например, 400, 403, 404, 413); неожиданные детали остаются в логах. Открытый breaker S3 возвращает 503 с `Retry-After: 15`. | `internal/handlers/avatars.go`, `internal/handlers/respond.go` |
-| Ресурсы | Requests и limits для server, worker и миграций. Server и worker ограничены `1Gi` с `GOMEMLIMIT` ниже лимита по умолчанию: полное декодирование 8000×8000 требует порядка 256 МБ на изображение. | `deploy/helm/gophprofile/values.yaml`, `values-dev.yaml` |
+| Ресурсы | Requests и limits CPU и памяти заданы для приложения, зависимостей, миграций, ingress-nginx, metrics-server и стека мониторинга. Server и worker ограничены `1Gi` с `GOMEMLIMIT` ниже лимита по умолчанию: полное декодирование 8000×8000 требует порядка 256 МБ на изображение. | `deploy/helm/gophprofile/values.yaml`, `values-dev.yaml` |
 | Пробы | Startup и liveness — `/livez`, readiness — `/readyz` (зависимости и остановка). У worker пробы на порту метрик. | `internal/health`, `templates/server.yaml`, `templates/worker.yaml` |
 | PDB и rollout | PDB server и worker ограничивают добровольные эвикции (`maxUnavailable: 1`, в prod `minAvailable: 1`); у server `maxUnavailable: 0` на rolling update. | `templates/pdb.yaml`, `templates/server.yaml`, `values-prod.yaml` |
 | HPA | Server: 70% CPU или 80% памяти от requests, 2–4 в dev / 2–10 в prod. Worker: 70% CPU, 1–2 / 2–6. Память Go может оставаться высокой после пика, что задерживает scale-down. | `templates/hpa.yaml`, values окружений |

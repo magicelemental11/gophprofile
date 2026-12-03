@@ -1,5 +1,16 @@
 controller:
   allowSnippetAnnotations: false
+  resources:
+    limits: {cpu: "1", memory: 512Mi}
+  admissionWebhooks:
+    createSecretJob:
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+    patchWebhookJob:
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 128Mi}
   ingressClassResource:
     default: true
   service:

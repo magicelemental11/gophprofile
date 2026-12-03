@@ -67,7 +67,7 @@ type Breaker struct {
 	name        string
 	timeout     time.Duration
 	cb          *gobreaker.CircuitBreaker[any]
-	failures    atomic.Uint32
+	failures    uint32
 	transitions [len(states)]atomic.Uint64
 }
 
@@ -83,14 +83,14 @@ func New(name string, s Settings) *Breaker {
 		BucketPeriod: s.Window / windowBuckets,
 		Timeout:      s.Timeout,
 		ReadyToTrip: func(c gobreaker.Counts) bool {
-			if b.failures.Load() >= s.ConsecutiveFailures {
+			if b.failures >= s.ConsecutiveFailures {
 				return true
 			}
 			requests := c.Requests - c.TotalExclusions
 			return requests >= s.MinRequests && float64(c.TotalFailures) >= s.FailureRatio*float64(requests)
 		},
 		OnStateChange: func(name string, from, to State) {
-			b.failures.Store(0)
+			b.failures = 0
 			b.transitions[metricValue(to)].Add(1)
 			level := slog.LevelInfo
 			if to == StateOpen {
@@ -99,8 +99,15 @@ func New(name string, s Settings) *Breaker {
 			s.Logger.Log(context.Background(), level, "circuit breaker state changed",
 				slog.String("breaker", name), slog.String("from", from.String()), slog.String("to", to.String()))
 		},
-		IsSuccessful: isSuccessful,
-		IsExcluded:   isExcluded,
+		IsSuccessful: func(err error) bool {
+			if isSuccessful(err) {
+				b.failures = 0
+				return true
+			}
+			b.failures++
+			return false
+		},
+		IsExcluded: isExcluded,
 	})
 	return b
 }
@@ -111,16 +118,6 @@ func isSuccessful(err error) bool {
 
 func isExcluded(err error) bool {
 	return errors.Is(err, context.Canceled)
-}
-
-func (b *Breaker) record(err error) {
-	switch {
-	case isExcluded(err):
-	case isSuccessful(err):
-		b.failures.Store(0)
-	default:
-		b.failures.Add(1)
-	}
 }
 
 func withDefaults(s Settings) Settings {
@@ -168,7 +165,6 @@ func Call[T any](b *Breaker, fn func() (T, error)) (T, error) {
 	_, err := b.cb.Execute(func() (any, error) {
 		var err error
 		v, err = fn()
-		b.record(err)
 		return nil, err
 	})
 	if errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests) {
