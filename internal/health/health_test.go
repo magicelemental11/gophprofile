@@ -71,6 +71,18 @@ func TestReady(t *testing.T) {
 	assert.JSONEq(t, `{"status":"stopping"}`, rec.Body.String())
 }
 
+func TestReadyWhenShutdownStartsDuringProbe(t *testing.T) {
+	var stopping atomic.Bool
+	checks := map[string]Pinger{"database": pingFunc(func(context.Context) error {
+		stopping.Store(true)
+		return nil
+	})}
+
+	rec := serve(Ready(discard, checks, Timeout, &stopping))
+	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
+	assert.JSONEq(t, `{"status":"stopping"}`, rec.Body.String())
+}
+
 func TestReadyDegraded(t *testing.T) {
 	rec := serve(Ready(discard, map[string]Pinger{"storage": failing}, Timeout, nil))
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)

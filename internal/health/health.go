@@ -42,13 +42,16 @@ func Live() http.HandlerFunc {
 
 // Ready is Handler that also reports 503 once stopping is set; a nil stopping is never set.
 func Ready(log *slog.Logger, checks map[string]Pinger, timeout time.Duration, stopping *atomic.Bool) http.HandlerFunc {
+	isStopping := func() bool { return stopping != nil && stopping.Load() }
 	return func(w http.ResponseWriter, r *http.Request) {
-		if stopping != nil && stopping.Load() {
-			writeJSON(w, http.StatusServiceUnavailable, Response{Status: "stopping"})
-			return
+		if !isStopping() {
+			status, resp := check(r.Context(), log, checks, timeout)
+			if !isStopping() {
+				writeJSON(w, status, resp)
+				return
+			}
 		}
-		status, resp := check(r.Context(), log, checks, timeout)
-		writeJSON(w, status, resp)
+		writeJSON(w, http.StatusServiceUnavailable, Response{Status: "stopping"})
 	}
 }
 

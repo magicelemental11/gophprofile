@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -220,74 +219,6 @@ func (b *Broker) send(ctx context.Context, key string, msg amqp.Publishing) (*am
 		return nil, ctx.Err()
 	}
 	return dc, err
-}
-
-// Consume handles messages from queue with up to prefetch concurrent handlers until ctx is done.
-// Handled messages are acked, failed ones are rejected to the dead-letter queue. When ctx is
-// canceled the consumer stops taking messages and the handlers, whose ctx is canceled too, get
-// a bounded time to finish; unacked messages return to the queue. Each message is handled in a
-// span continuing the trace from its headers.
-func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Handler) error {
-	ch, err := b.conn.Channel()
-	if err != nil {
-		return fmt.Errorf("open channel: %w", err)
-	}
-	closeChannel := true
-	defer func() {
-		if closeChannel {
-			_ = ch.Close()
-		}
-	}()
-	if err := ch.Qos(prefetch, 0, false); err != nil {
-		return fmt.Errorf("set qos: %w", err)
-	}
-	tag := queue + "-" + uuid.NewString()
-	deliveries, err := ch.Consume(queue, tag, false, false, false, false, nil)
-	if err != nil {
-		return fmt.Errorf("consume %s: %w", queue, err)
-	}
-
-	var wg sync.WaitGroup
-	for range prefetch {
-		wg.Go(func() {
-			for d := range deliveries {
-				if ctx.Err() != nil {
-					return
-				}
-				handle(ctx, queue, d, h)
-			}
-		})
-	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		if ctx.Err() == nil {
-			return fmt.Errorf("consume %s: delivery channel closed", queue)
-		}
-	case <-ctx.Done():
-	}
-
-	closeChannel = false
-	closed := make(chan struct{})
-	go func() {
-		defer close(closed)
-		_ = ch.Cancel(tag, false)
-		<-done
-		_ = ch.Close()
-	}()
-	timer := time.NewTimer(drainTimeout)
-	defer timer.Stop()
-	select {
-	case <-closed:
-		return nil
-	case <-timer.C:
-		return fmt.Errorf("consume %s: shutdown exceeded %s", queue, drainTimeout)
-	}
 }
 
 func handle(ctx context.Context, queue string, d amqp.Delivery, h Handler) {

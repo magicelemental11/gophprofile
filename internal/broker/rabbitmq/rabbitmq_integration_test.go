@@ -49,7 +49,7 @@ func TestPublishConsume(t *testing.T) {
 	got := make(chan Message, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- b.Consume(ctx, QueueProcessing, 2, func(_ context.Context, m Message) error {
+		done <- b.Consumer(QueueProcessing).Run(ctx, 2, func(_ context.Context, m Message) error {
 			got <- m
 			return nil
 		})
@@ -84,11 +84,11 @@ func TestFailedMessageGoesToDeadLetter(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_ = b.Consume(ctx, QueueDeletion, 1, func(context.Context, Message) error { return errors.New("boom") })
+		_ = b.Consumer(QueueDeletion).Run(ctx, 1, func(context.Context, Message) error { return errors.New("boom") })
 	}()
 	dead := make(chan Message, 1)
 	go func() {
-		_ = b.Consume(ctx, QueueDead, 1, func(_ context.Context, m Message) error {
+		_ = b.Consumer(QueueDead).Run(ctx, 1, func(_ context.Context, m Message) error {
 			dead <- m
 			return nil
 		})
@@ -119,7 +119,7 @@ func TestTraceContinuesThroughBroker(t *testing.T) {
 	got := make(chan trace.SpanContext, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- b.Consume(ctx, QueueDeletion, 1, func(ctx context.Context, _ Message) error {
+		done <- b.Consumer(QueueDeletion).Run(ctx, 1, func(ctx context.Context, _ Message) error {
 			got <- trace.SpanContextFromContext(ctx)
 			return nil
 		})
@@ -158,7 +158,7 @@ func TestInterruptedMessageIsRequeued(t *testing.T) {
 	started := make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
-		done <- b.Consume(ctx, QueueDeletion, 1, func(ctx context.Context, _ Message) error {
+		done <- b.Consumer(QueueDeletion).Run(ctx, 1, func(ctx context.Context, _ Message) error {
 			close(started)
 			<-ctx.Done()
 			return ctx.Err()
@@ -179,7 +179,7 @@ func TestInterruptedMessageIsRequeued(t *testing.T) {
 	defer cancel()
 	got := make(chan Message, 1)
 	go func() {
-		_ = b.Consume(ctx, QueueDeletion, 1, func(_ context.Context, m Message) error {
+		_ = b.Consumer(QueueDeletion).Run(ctx, 1, func(_ context.Context, m Message) error {
 			got <- m
 			return nil
 		})

@@ -101,6 +101,13 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	}
 	var stopping atomic.Bool
 	checks := map[string]health.Pinger{"database": repo, "storage": store, "broker": broker}
+	queues := []string{rabbitmq.QueueProcessing, rabbitmq.QueueDeletion}
+	consumers := make([]*rabbitmq.Consumer, 0, len(queues))
+	for _, queue := range queues {
+		consumer := broker.Consumer(queue)
+		consumers = append(consumers, consumer)
+		checks[queue] = consumer
+	}
 	probes := map[string]http.Handler{
 		"GET /livez":  health.Live(),
 		"GET /readyz": health.Ready(lg, checks, health.Timeout, &stopping),
@@ -118,10 +125,9 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	closed := broker.NotifyClose()
-	queues := []string{rabbitmq.QueueProcessing, rabbitmq.QueueDeletion}
-	errCh := make(chan error, len(queues))
-	for _, q := range queues {
-		go func() { errCh <- broker.Consume(ctx, q, cfg.Prefetch, handle) }()
+	errCh := make(chan error, len(consumers))
+	for _, consumer := range consumers {
+		go func() { errCh <- consumer.Run(ctx, cfg.Prefetch, handle) }()
 	}
 	lg.InfoContext(ctx, "worker started", slog.Any("queues", queues))
 
