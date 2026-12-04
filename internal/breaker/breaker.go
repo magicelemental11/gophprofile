@@ -5,6 +5,7 @@ package breaker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync/atomic"
@@ -64,7 +65,7 @@ const (
 type Breaker struct {
 	name        string
 	timeout     time.Duration
-	cb          *gobreaker.CircuitBreaker[any]
+	cb          *gobreaker.TwoStepCircuitBreaker[struct{}]
 	failures    uint32
 	transitions [len(states)]atomic.Uint64
 }
@@ -74,7 +75,7 @@ type Breaker struct {
 func New(name string, s Settings) *Breaker {
 	s = withDefaults(s)
 	b := &Breaker{name: name, timeout: s.Timeout}
-	b.cb = gobreaker.NewCircuitBreaker[any](gobreaker.Settings{
+	b.cb = gobreaker.NewTwoStepCircuitBreaker[struct{}](gobreaker.Settings{
 		Name:         name,
 		MaxRequests:  s.MaxRequests,
 		Interval:     s.Window,
@@ -154,20 +155,34 @@ func (b *Breaker) Do(fn func() error) error {
 	return err
 }
 
+// Allow starts an operation whose outcome is not yet known. Call the returned
+// completion function exactly once, with nil for success.
+func (b *Breaker) Allow() (func(error), error) {
+	if b == nil {
+		return func(error) {}, nil
+	}
+	done, err := b.cb.Allow()
+	if err != nil {
+		return nil, &domain.UnavailableError{Dependency: b.name, RetryAfter: b.timeout, Err: err}
+	}
+	return done, nil
+}
+
 // Call is Do for a function returning a value.
-func Call[T any](b *Breaker, fn func() (T, error)) (T, error) {
+func Call[T any](b *Breaker, fn func() (T, error)) (value T, err error) {
 	if b == nil {
 		return fn()
 	}
-	var v T
-	_, err := b.cb.Execute(func() (any, error) {
-		var err error
-		v, err = fn()
-		return nil, err
-	})
-	if errors.Is(err, gobreaker.ErrOpenState) || errors.Is(err, gobreaker.ErrTooManyRequests) {
-		var zero T
-		return zero, &domain.UnavailableError{Dependency: b.name, RetryAfter: b.timeout, Err: err}
+	done, err := b.Allow()
+	if err != nil {
+		return value, err
 	}
-	return v, err
+	defer func() {
+		if p := recover(); p != nil {
+			done(fmt.Errorf("%v", p))
+			panic(p)
+		}
+		done(err)
+	}()
+	return fn()
 }

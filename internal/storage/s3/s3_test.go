@@ -3,12 +3,14 @@ package s3
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,6 +44,18 @@ func fakeS3(t *testing.T) *fake {
 		case r.URL.Query().Has("location"):
 			_, _ = w.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>`))
 		case r.Method == http.MethodHead && bucketOnly:
+		case strings.HasSuffix(r.URL.Path, "/complete.png"):
+			w.Header().Set("Last-Modified", "Wed, 01 Jan 2025 00:00:00 GMT")
+			w.Header().Set("Content-Length", "8")
+			if r.Method == http.MethodGet {
+				_, _ = io.WriteString(w, "complete")
+			}
+		case strings.HasSuffix(r.URL.Path, "/truncated.png") || strings.HasSuffix(r.URL.Path, "/empty-read.png"):
+			w.Header().Set("Last-Modified", "Wed, 01 Jan 2025 00:00:00 GMT")
+			w.Header().Set("Content-Length", "8")
+			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/truncated.png") {
+				_, _ = io.WriteString(w, "img")
+			}
 		case r.Method == http.MethodPut:
 			w.Header().Set("ETag", `"abc"`)
 		default:
@@ -98,6 +112,67 @@ func TestBreakerOpensWhenStorageFails(t *testing.T) {
 	assert.Equal(t, sent, f.objects.Load(), "an open breaker must not reach the storage")
 
 	assert.NoError(t, s.Ping(ctx), "ping bypasses the breaker")
+}
+
+func TestBrokenGetBodyOpensBreaker(t *testing.T) {
+	for name, partial := range map[string]string{"empty-read.png": "", "truncated.png": "img"} {
+		t.Run(name, func(t *testing.T) {
+			f := fakeS3(t)
+			br := newBreaker()
+			s := f.storage(t, br)
+			rec := telemetrytest.Record(t)
+			ctx, parent := otel.Tracer("test").Start(context.Background(), "read")
+			defer parent.End()
+			key := "originals/" + name
+
+			for range 5 {
+				body, err := s.Get(ctx, key)
+				require.NoError(t, err)
+				data, err := io.ReadAll(body)
+				assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				assert.Equal(t, partial, string(data))
+				require.NoError(t, body.Close())
+			}
+			assert.Equal(t, codes.Error, telemetrytest.Ended(t, rec, "s3.get_object").Status().Code)
+			require.Equal(t, breaker.StateOpen, br.State())
+			sent := f.objects.Load()
+			_, err := s.Get(ctx, key)
+			assert.ErrorIs(t, err, domain.ErrUnavailable)
+			assert.Equal(t, sent, f.objects.Load())
+		})
+	}
+}
+
+func TestHalfOpenGetWaitsForBody(t *testing.T) {
+	f := fakeS3(t)
+	br := breaker.New("s3", breaker.Settings{
+		Timeout: 10 * time.Millisecond, MaxRequests: 1, ConsecutiveFailures: 1,
+		Logger: slog.New(slog.DiscardHandler),
+	})
+	s := f.storage(t, br)
+	ctx := context.Background()
+	broken, err := s.Get(ctx, "originals/truncated.png")
+	require.NoError(t, err)
+	_, err = io.ReadAll(broken)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+	require.NoError(t, broken.Close())
+	require.Eventually(t, func() bool { return br.State() == breaker.StateHalfOpen }, time.Second, time.Millisecond)
+
+	const key = "originals/complete.png"
+	probe, err := s.Get(ctx, key)
+	require.NoError(t, err)
+	_, err = s.Get(ctx, key)
+	require.ErrorIs(t, err, domain.ErrUnavailable, "headers are not enough to release the probe")
+	require.NoError(t, probe.Close())
+	require.Equal(t, breaker.StateHalfOpen, br.State(), "early close is not a successful probe")
+
+	probe, err = s.Get(ctx, key)
+	require.NoError(t, err)
+	data, err := io.ReadAll(probe)
+	require.NoError(t, err)
+	require.NoError(t, probe.Close())
+	assert.Equal(t, "complete", string(data))
+	assert.Equal(t, breaker.StateClosed, br.State())
 }
 
 func TestMissingObjectsDoNotOpenBreaker(t *testing.T) {

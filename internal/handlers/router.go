@@ -145,29 +145,31 @@ func observeRequests(log *slog.Logger, obs RequestObserver) func(http.Handler) h
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			start := time.Now()
 			obs.RequestStarted()
+			defer func() {
+				duration, route, status := time.Since(start), routePattern(r), ww.Status()
+				if status == 0 {
+					status = http.StatusOK
+				}
+				obs.RequestFinished(r.Context(), r.Method, route, status, duration)
+				level := slog.LevelInfo
+				switch {
+				case status >= http.StatusInternalServerError:
+					level = slog.LevelError
+				case status >= http.StatusBadRequest:
+					level = slog.LevelWarn
+				}
+				log.LogAttrs(r.Context(), level, "request",
+					slog.String("method", r.Method),
+					slog.String("route", route),
+					slog.String("path", r.URL.Path),
+					slog.Int("status", status),
+					slog.Int("bytes", ww.BytesWritten()),
+					slog.Duration("duration", duration),
+					slog.String("request_id", middleware.GetReqID(r.Context())),
+					slog.String("client_ip", middleware.GetClientIP(r.Context())),
+				)
+			}()
 			next.ServeHTTP(ww, r)
-			duration, route, status := time.Since(start), routePattern(r), ww.Status()
-			if status == 0 {
-				status = http.StatusOK
-			}
-			obs.RequestFinished(r.Context(), r.Method, route, status, duration)
-			level := slog.LevelInfo
-			switch {
-			case status >= http.StatusInternalServerError:
-				level = slog.LevelError
-			case status >= http.StatusBadRequest:
-				level = slog.LevelWarn
-			}
-			log.LogAttrs(r.Context(), level, "request",
-				slog.String("method", r.Method),
-				slog.String("route", route),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", status),
-				slog.Int("bytes", ww.BytesWritten()),
-				slog.Duration("duration", duration),
-				slog.String("request_id", middleware.GetReqID(r.Context())),
-				slog.String("client_ip", middleware.GetClientIP(r.Context())),
-			)
 		})
 	}
 }

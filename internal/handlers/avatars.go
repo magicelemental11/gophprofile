@@ -246,8 +246,16 @@ func (h *api) sendImage(w http.ResponseWriter, r *http.Request, img service.Imag
 	}
 	defer body.Close()
 	setImageHeaders(w, img, cacheControl)
-	if _, err := io.Copy(w, body); err != nil {
+	if written, err := io.Copy(w, body); err != nil {
+		if written == 0 {
+			w.Header().Del("ETag")
+			w.Header().Del("Cache-Control")
+			w.Header().Del("Content-Disposition")
+			h.fail(w, r, err)
+			return
+		}
 		h.log.WarnContext(r.Context(), "send image", slog.Any("error", err))
+		panic(http.ErrAbortHandler)
 	}
 }
 

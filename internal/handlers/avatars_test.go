@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -35,6 +36,7 @@ type fakeService struct {
 	avatars    map[string]domain.Avatar
 	openErr    error
 	readErr    error
+	imageBody  io.Reader
 	reads      int
 	deleteErr  error
 	deleted    struct{ requester, id, user string }
@@ -94,8 +96,48 @@ func (f *fakeService) image() (service.Image, error) {
 		if f.readErr != nil {
 			return nil, f.readErr
 		}
+		if f.imageBody != nil {
+			return io.NopCloser(f.imageBody), nil
+		}
 		return io.NopCloser(strings.NewReader("IMG")), nil
 	}}, nil
+}
+
+func TestImageReadFailureBeforeResponse(t *testing.T) {
+	res := serve(&fakeService{imageBody: iotest.ErrReader(io.ErrUnexpectedEOF)}, httptest.NewRequest(http.MethodGet, "/api/v1/avatars/a1", nil))
+
+	assert.Equal(t, http.StatusInternalServerError, res.Code)
+	assert.JSONEq(t, `{"error":"Internal server error"}`, res.Body.String())
+	assert.Empty(t, res.Header().Get("ETag"))
+	assert.Empty(t, res.Header().Get("Cache-Control"))
+	assert.Empty(t, res.Header().Get("Content-Disposition"))
+}
+
+func TestImageReadFailureAbortsPartialResponse(t *testing.T) {
+	prefix := strings.Repeat("I", 64<<10)
+	partial := io.MultiReader(strings.NewReader(prefix), iotest.ErrReader(io.ErrUnexpectedEOF))
+	srv := httptest.NewServer(NewRouter(Deps{Logger: slog.New(slog.DiscardHandler), Avatars: &fakeService{imageBody: partial}}))
+	defer srv.Close()
+
+	resp, err := srv.Client().Get(srv.URL + "/api/v1/avatars/a1")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	body, err := io.ReadAll(resp.Body)
+	assert.NotEmpty(t, body)
+	assert.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
+func TestImageAbortFinishesRequestMetrics(t *testing.T) {
+	obs := &fakeObserver{}
+	partial := io.MultiReader(strings.NewReader("IM"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	h := NewRouter(Deps{Logger: slog.New(slog.DiscardHandler), Avatars: &fakeService{imageBody: partial}, Metrics: obs})
+
+	require.PanicsWithValue(t, http.ErrAbortHandler, func() {
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/avatars/a1", nil))
+	})
+	assert.Equal(t, 1, obs.started)
+	assert.Equal(t, []finished{{http.MethodGet, "/api/v1/avatars/{id}", http.StatusOK}}, obs.finished)
 }
 
 func (f *fakeService) Open(_ context.Context, id string, size domain.Size, format domain.Format) (service.Image, error) {

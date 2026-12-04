@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
@@ -77,21 +78,53 @@ func (s *Storage) put(ctx context.Context, key string, r io.Reader, size int64, 
 // Get opens an object for reading; a missing object is domain.ErrNotFound.
 func (s *Storage) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	ctx, span := s.startSpan(ctx, "get_object", semconv.AWSS3Key(key))
-	body, err := breaker.Call(s.breaker, func() (io.ReadCloser, error) { return s.get(ctx, key) })
-	endSpan(span, err)
-	return body, err
+	done, err := s.breaker.Allow()
+	if err != nil {
+		endSpan(span, err)
+		return nil, err
+	}
+	core := minio.Core{Client: s.client}
+	body, _, _, err := core.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		err = fmt.Errorf("get %s: %w", key, domainError(err))
+		done(err)
+		endSpan(span, err)
+		return nil, err
+	}
+	return &objectBody{body: body, finish: func(err error) {
+		done(err)
+		if errors.Is(err, context.Canceled) {
+			span.End()
+		} else {
+			endSpan(span, err)
+		}
+	}}, nil
 }
 
-func (s *Storage) get(ctx context.Context, key string) (io.ReadCloser, error) {
-	obj, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+type objectBody struct {
+	body   io.ReadCloser
+	once   sync.Once
+	finish func(error)
+}
+
+func (b *objectBody) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
 	if err != nil {
-		return nil, fmt.Errorf("get %s: %w", key, domainError(err))
+		b.once.Do(func() {
+			if err == io.EOF {
+				b.finish(nil)
+			} else {
+				b.finish(err)
+			}
+		})
 	}
-	if _, err := obj.Stat(); err != nil {
-		_ = obj.Close()
-		return nil, fmt.Errorf("get %s: %w", key, domainError(err))
-	}
-	return obj, nil
+	return n, err
+}
+
+func (b *objectBody) Close() error {
+	err := b.body.Close()
+	b.once.Do(func() { b.finish(context.Canceled) })
+	return err
 }
 
 // Delete removes objects; keys that do not exist are ignored.
