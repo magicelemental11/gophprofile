@@ -43,7 +43,7 @@ func TestLoadServerDefaults(t *testing.T) {
 	assert.Equal(t, 10, cfg.UploadRateLimit)
 	assert.InDelta(t, 1.0, cfg.TraceSampleRatio, 0)
 	assert.Equal(t, 5*time.Second, cfg.ShutdownDelay)
-	assert.Equal(t, 15*time.Second, cfg.ShutdownTimeout)
+	assert.Equal(t, 125*time.Second, cfg.ShutdownTimeout)
 	assert.True(t, cfg.MigrateOnStart)
 	assert.Empty(t, cfg.TrustedProxies)
 }

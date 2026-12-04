@@ -54,7 +54,7 @@ type Server struct {
 	TrustedProxies []netip.Prefix
 	// ShutdownDelay is how long the server keeps serving after a stop signal while readiness fails.
 	ShutdownDelay time.Duration
-	// ShutdownTimeout bounds draining of the requests in flight.
+	// ShutdownTimeout bounds draining and caps HTTP I/O timeouts.
 	ShutdownTimeout time.Duration
 }
 
@@ -136,7 +136,7 @@ func LoadServer(args []string) (Server, error) {
 		return err
 	})
 	fs.DurationVar(&cfg.ShutdownDelay, "shutdown-delay", 5*time.Second, "time to keep serving after a stop signal with readiness failing (env SHUTDOWN_DELAY)")
-	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", 15*time.Second, "time to drain requests in flight on shutdown (env SHUTDOWN_TIMEOUT)")
+	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", 125*time.Second, "time to drain requests in flight on shutdown (env SHUTDOWN_TIMEOUT)")
 	if err := parse(fs, args, append(serverBindings, commonBindings...)); err != nil {
 		return Server{}, err
 	}

@@ -44,6 +44,7 @@ x-app: &app
 services:
   server:
     <<: *app
+    stop_grace_period: 150s
     command: ["/app/server"]
     ports:
       - "8080:8080"

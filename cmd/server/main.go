@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -29,9 +29,6 @@ import (
 
 const (
 	serviceName     = "gophprofile-server"
-	flushTimeout    = 5 * time.Second
-	ioTimeout       = 2 * time.Minute
-	idleTimeout     = 2 * time.Minute
 	statsTimeout    = 2 * time.Second
 	storageTopUsers = 10
 	relayInterval   = time.Second
@@ -62,8 +59,14 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	baseCtx := context.WithoutCancel(ctx)
+	var shutdownDeadline time.Time
 	defer func() {
-		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+		deadline := time.Now().Add(flushTimeout)
+		if !shutdownDeadline.IsZero() && shutdownDeadline.Before(deadline) {
+			deadline = shutdownDeadline
+		}
+		flushCtx, cancel := context.WithDeadline(baseCtx, deadline)
 		defer cancel()
 		if err := flushTraces(flushCtx); err != nil {
 			lg.WarnContext(flushCtx, "flush traces", slog.Any("error", err))
@@ -78,7 +81,12 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer repo.Close()
+	closeRepoOnReturn := true
+	defer func() {
+		if closeRepoOnReturn {
+			repo.Close()
+		}
+	}()
 	if cfg.MigrateOnStart {
 		err = repo.Migrate()
 	} else {
@@ -104,27 +112,13 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	metricsCtx, stopMetrics := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopMetrics()
+	backgroundCtx, stopBackground := context.WithCancel(baseCtx)
+	defer stopBackground()
+	var background sync.WaitGroup
 	metricsErr := make(chan error, 1)
-	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler(), nil) }()
-
-	relayCtx, stopRelay := context.WithCancel(context.WithoutCancel(ctx))
-	brokerDone := make(chan struct{})
-	go func() {
-		defer close(brokerDone)
-		broker.Maintain(relayCtx, cfg.AMQPURL, lg)
-	}()
-	relayDone := make(chan struct{})
-	go func() {
-		service.NewRelay(repo, broker, brokerBreaker, lg, relayInterval).Run(relayCtx)
-		close(relayDone)
-	}()
-	defer func() {
-		stopRelay()
-		<-relayDone
-		<-brokerDone
-	}()
+	background.Go(func() { metricsErr <- metrics.Serve(backgroundCtx, cfg.MetricsAddress, m.Handler(), nil) })
+	background.Go(func() { broker.Maintain(backgroundCtx, cfg.AMQPURL, lg) })
+	background.Go(func() { service.NewRelay(repo, broker, brokerBreaker, lg, relayInterval).Run(backgroundCtx) })
 
 	var stopping atomic.Bool
 	router := handlers.NewRouter(handlers.Deps{
@@ -142,40 +136,37 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 			TrustedProxies:     cfg.TrustedProxies,
 		},
 	})
-	srv := &http.Server{
-		Addr:              cfg.Address,
-		Handler:           router,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       ioTimeout,
-		WriteTimeout:      ioTimeout,
-		IdleTimeout:       idleTimeout,
-	}
+	httpCtx, stopHTTP := context.WithCancel(baseCtx)
+	defer stopHTTP()
+	requests := &activeRequests{handler: router}
+	srv := newHTTPServer(httpCtx, cfg, requests)
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	lg.InfoContext(ctx, "server started", slog.String("address", cfg.Address), slog.String("metrics_address", cfg.MetricsAddress))
 
 	var runErr error
+	var delay time.Duration
 	select {
-	case err := <-errCh:
-		return err
-	case err := <-metricsErr:
-		runErr = err
+	case runErr = <-errCh:
+	case runErr = <-metricsErr:
 	case <-ctx.Done():
+		delay = cfg.ShutdownDelay
 	}
+	shutdownDeadline = time.Now().Add(delay).Add(cfg.ShutdownTimeout).Add(backgroundTimeout).Add(flushTimeout)
+	shutdownCtx, cancelShutdown := context.WithDeadline(baseCtx, shutdownDeadline)
+	defer cancelShutdown()
 	stopping.Store(true)
-	if runErr == nil {
-		lg.InfoContext(ctx, "shutting down", slog.Duration("delay", cfg.ShutdownDelay))
-		time.Sleep(cfg.ShutdownDelay)
-	} else {
-		lg.InfoContext(ctx, "shutting down")
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return runErr
+	lg.InfoContext(shutdownCtx, "shutting down", slog.Duration("delay", delay))
+	time.Sleep(delay)
+
+	httpErr := drainHTTP(shutdownCtx, srv, cfg.ShutdownTimeout)
+	stopHTTP()
+	stopBackground()
+	closeRepoOnReturn = false
+	background.Go(func() {
+		requests.wait()
+		repo.Close()
+	})
+	stopErr := waitForBackground(shutdownCtx, &background)
+	return errors.Join(runErr, httpErr, stopErr)
 }

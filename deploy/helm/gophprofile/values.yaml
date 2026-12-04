@@ -155,8 +155,7 @@ server:
   # Soft heap limit for the Go GC, kept below the memory limit so the GC runs before the OOM killer;
   # empty sets it to the memory limit itself.
   goMemLimit: 800MiB
-  # Covers SHUTDOWN_DELAY (5s) plus SHUTDOWN_TIMEOUT (15s).
-  terminationGracePeriodSeconds: 30
+  terminationGracePeriodSeconds: 150
 
 worker:
   replicas: 1

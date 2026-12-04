@@ -48,9 +48,10 @@ type Handler func(ctx context.Context, m Message) error
 
 // Broker holds one connection and a confirming publishing channel.
 type Broker struct {
-	conn *amqp.Connection
-	mu   sync.Mutex
-	pub  *amqp.Channel
+	conn   *amqp.Connection
+	socket net.Conn
+	mu     sync.Mutex
+	pub    *amqp.Channel
 }
 
 // Dial connects to RabbitMQ and declares the topology.
@@ -62,6 +63,7 @@ func dial(ctx context.Context, addr string) (*Broker, error) {
 	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
 	defer cancel()
 	var cleanup func()
+	var socket net.Conn
 	ready := false
 	defer func() {
 		if cleanup != nil {
@@ -70,11 +72,12 @@ func dial(ctx context.Context, addr string) (*Broker, error) {
 	}()
 	conn, err := amqp.DialConfig(addr, amqp.Config{Dial: func(network, endpoint string) (net.Conn, error) {
 		var d net.Dialer
-		socket, err := d.DialContext(ctx, network, endpoint)
+		conn, err := d.DialContext(ctx, network, endpoint)
 		if err != nil {
 			return nil, err
 		}
-		stop := context.AfterFunc(ctx, func() { _ = socket.Close() })
+		socket = conn
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		cleanup = func() {
 			stop()
 			if !ready {
@@ -101,7 +104,7 @@ func dial(ctx context.Context, addr string) (*Broker, error) {
 		return nil, fmt.Errorf("enable confirms: %w", err)
 	}
 	ready = true
-	return &Broker{conn: conn, pub: ch}, nil
+	return &Broker{conn: conn, socket: socket, pub: ch}, nil
 }
 
 func declareTopology(ch *amqp.Channel) error {
@@ -138,6 +141,10 @@ func declareTopology(ch *amqp.Channel) error {
 // Close closes the connection together with all channels and consumers on it.
 func (b *Broker) Close() error {
 	return b.conn.CloseDeadline(time.Now().Add(confirmTimeout))
+}
+
+func (b *Broker) abort() {
+	_ = b.socket.Close()
 }
 
 // Ping reports whether the connection is alive.
@@ -180,14 +187,12 @@ func (b *Broker) publish(ctx context.Context, ev domain.Event) error {
 		Body:         ev.Payload,
 	}
 
-	b.mu.Lock()
-	dc, err := b.pub.PublishWithDeferredConfirmWithContext(ctx, Exchange, routingKey, false, false, msg)
-	b.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
+	defer cancel()
+	dc, err := b.send(ctx, routingKey, msg)
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", routingKey, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
-	defer cancel()
 	acked, err := dc.WaitContext(ctx)
 	if err != nil {
 		return fmt.Errorf("confirm %s: %w", routingKey, err)
@@ -196,6 +201,25 @@ func (b *Broker) publish(ctx context.Context, ev domain.Event) error {
 		return fmt.Errorf("publish %s: broker rejected the message", routingKey)
 	}
 	return nil
+}
+
+func (b *Broker) send(ctx context.Context, key string, msg amqp.Publishing) (*amqp.DeferredConfirmation, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		b.abort()
+		close(closed)
+	})
+	dc, err := b.pub.PublishWithDeferredConfirmWithContext(ctx, Exchange, key, false, false, msg)
+	if !stop() {
+		<-closed
+		return nil, ctx.Err()
+	}
+	return dc, err
 }
 
 // Consume handles messages from queue with up to prefetch concurrent handlers until ctx is done.

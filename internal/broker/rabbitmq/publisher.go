@@ -45,7 +45,7 @@ func (p *Publisher) Maintain(ctx context.Context, addr string, log *slog.Logger)
 
 func (p *Publisher) disconnect() {
 	if b := p.live.Swap(nil); b != nil {
-		_ = b.Close()
+		b.abort()
 	}
 }
 

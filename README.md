@@ -307,7 +307,7 @@ Critical: за последнюю минуту breaker был `open` хотя б
 
 | Критерий | Реализация | Где |
 |---|---|---|
-| Graceful shutdown | На сигнал server снимает готовность, выдерживает `SHUTDOWN_DELAY`, затем до `SHUTDOWN_TIMEOUT` завершает текущие запросы. Worker прекращает приём сообщений и дожидается начатой обработки; неподтверждённое сообщение RabbitMQ доставит повторно. Grace period подов: 30 с и 60 с. | `cmd/server/main.go`, `cmd/worker/main.go`, `internal/worker/worker.go`, шаблоны Deployment |
+| Graceful shutdown | Server снимает готовность и дренирует HTTP до остановки relay. Worker прекращает приём сообщений и дожидается начатой обработки; неподтверждённое сообщение RabbitMQ доставит повторно. | `cmd/server/main.go`, `cmd/worker/main.go`, `internal/worker/worker.go`, шаблоны Deployment |
 | Circuit breaker | S3 и публикация в RabbitMQ: открывается после 5 последовательных сбоев или при ≥50% сбоев из ≥5 вызовов за 10 с. Через 15 с пропускает до 3 пробных вызовов; при открытом breaker relay сохраняет события в outbox. | `internal/breaker`, адаптеры `internal/storage/s3` и `internal/broker/rabbitmq` |
 | Rate limiting | По IP: `RATE_LIMIT_RPS` для API, `UPLOAD_RATE_LIMIT` для загрузок через API и веб суммарно, 429 с `Retry-After`. Счётчик **на реплику**, общий предел зависит от балансировки и HPA. `X-Forwarded-For` учитывается только от доверенного прокси; локальный LoadBalancer может подменять IP клиента адресом сети Docker. | `internal/handlers/security.go`, `TRUSTED_PROXIES`, политики ingress |
 | Ошибки API | Доменные ошибки отображаются в HTTP-коды (например, 400, 403, 404, 413); неожиданные детали остаются в логах. Открытый breaker S3 возвращает 503 с `Retry-After: 15`. | `internal/handlers/avatars.go`, `internal/handlers/respond.go` |
@@ -318,6 +318,14 @@ Critical: за последнюю минуту breaker был `open` хотя б
 | Безопасность | PSA `restricted`, non-root, read-only root FS, seccomp и drop capabilities; отдельные ServiceAccount без токенов и без выданных чартом RBAC-прав. NetworkPolicy пускают HTTP только от контроллера, метрики — из `monitoring`, egress — к DNS и нужным зависимостям. Секреты не в ConfigMap и не в аргументах процессов. | `deploy/k8s/namespace.yaml`, `templates/serviceaccount.yaml`, `templates/networkpolicy.yaml` обоих чартов |
 
 Приложение проверяет magic bytes и размеры изображений, ограничивает файл 10 МиБ и валидирует `X-User-ID`. Ingress допускает 11 МиБ на тело запроса с multipart-обёрткой. `X-User-ID` идентифицирует пользователя в API, но не аутентифицирует его: на публичном стенде нужна аутентификация на входе.
+
+### Бюджет остановки server
+
+После сигнала `/readyz` сразу возвращает 503, а server ещё `SHUTDOWN_DELAY` (5 с) принимает запросы, пока обновляется маршрутизация. Затем он закрывает слушатель и даёт активным запросам до `SHUTDOWN_TIMEOUT` (125 с). По умолчанию окно покрывает 5 с на заголовки и до 120 с на HTTP I/O; меньший `SHUTDOWN_TIMEOUT` может снизить эти лимиты и при обычной работе. У обработчиков есть отдельный дедлайн контекста в 90 с: длительная загрузка должна успеть передать тело и сохранить файл и метаданные в этом окне. Дренирование не продлевает дедлайны запроса, клиента или ingress. По исчерпании окна server закрывает оставшиеся соединения и отменяет контексты запросов.
+
+После HTTP server отменяет relay и даёт до 5 с фоновым службам и прерванным обработчикам на завершение. Пул БД закрывается после выхода обработчиков в пределах этих же 5 с. Ещё до 5 с отведено на отправку трейсов. Таймаут публикации в RabbitMQ (5 с) включает запись и ожидание подтверждения; отмена прерывает зависшую запись. Событие без подтверждения остаётся в outbox. Если брокер получил его, но подтверждение потерялось, повторная доставка возможна.
+
+Общий бюджет server по умолчанию — 140 с; grace period в Helm и Compose — 150 с. При увеличении `SHUTDOWN_DELAY` или `SHUTDOWN_TIMEOUT` задайте `server.terminationGracePeriodSeconds` в Helm или `stop_grace_period` для server в Compose не меньше суммы обоих параметров, 10 с на остановку фоновых служб и трейсы, плюс запас на остановку контейнера. Grace period pod worker не меняется (60 с).
 
 ## Настройки
 
@@ -342,7 +350,7 @@ Critical: за последнюю минуту breaker был `open` хотя б
 | `CORS_ALLOWED_ORIGINS` | `-cors-allowed-origins` | пусто | server |
 | `RATE_LIMIT_RPS` / `UPLOAD_RATE_LIMIT` | `-rate-limit-rps` / `-upload-rate-limit` | `100` в секунду / `10` в минуту; `0` отключает лимит | server |
 | `TRUSTED_PROXIES` | `-trusted-proxies` | пусто; CIDR доверенных прокси через запятую | server |
-| `SHUTDOWN_DELAY` / `SHUTDOWN_TIMEOUT` | `-shutdown-delay` / `-shutdown-timeout` | `5s` / `15s` | server |
+| `SHUTDOWN_DELAY` / `SHUTDOWN_TIMEOUT` | `-shutdown-delay` / `-shutdown-timeout` | `5s` / `125s` | server |
 | `WORKER_PREFETCH` / `WORKER_MAX_RETRIES` | `-prefetch` / `-max-retries` | `10` / `5` | worker |
 
 ## Разработка и тесты
