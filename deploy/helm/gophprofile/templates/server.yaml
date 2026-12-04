@@ -1,5 +1,6 @@
 {{- $ctx := dict "root" . "component" "server" -}}
 {{- $name := include "gophprofile.componentName" $ctx -}}
+{{- $httpPort := 8080 -}}
 apiVersion: v1
 kind: Service
 metadata:
@@ -49,12 +50,14 @@ spec:
         - name: server
           {{- include "gophprofile.container" $ctx | nindent 10 }}
           env:
+            - name: ADDRESS
+              value: {{ printf ":%d" $httpPort | quote }}
             - name: METRICS_ADDRESS
               value: ":9091"
             {{- include "gophprofile.runtimeEnv" $ctx | nindent 12 }}
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: {{ $httpPort }}
             - name: metrics
               containerPort: 9091
           startupProbe:

@@ -344,7 +344,7 @@ Critical: за последнюю минуту breaker был `open` хотя б
 | `METRICS_ADDRESS` | `-metrics-address` | `:9091` / `:9092` | server / worker |
 | `MIGRATE_ON_START` | `-migrate-on-start` | `true`; в Helm `false` (миграции выполняет Job) | server, worker |
 | `MIGRATE_WAIT` | `-wait` | `60s` | migrate |
-| `ADDRESS` | `-a` | `:8080` | server |
+| `ADDRESS` | `-a` | `:8080`; в Helm bind фиксирован на `:8080`, `service.port` меняет только порт Service | server |
 | `MAX_UPLOAD_SIZE` | `-max-upload-size` | `10485760` байт | server |
 | `WEB_DIR` | `-web-dir` | `./web` | server |
 | `CORS_ALLOWED_ORIGINS` | `-cors-allowed-origins` | пусто | server |

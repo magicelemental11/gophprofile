@@ -18,6 +18,9 @@
     "config": {
       "type": "object",
       "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$"},
+      "properties": {
+        "ADDRESS": {"enum": ["", ":8080"]}
+      },
       "additionalProperties": {"type": "string"}
     },
     "secret": {

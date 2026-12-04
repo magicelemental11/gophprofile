@@ -118,6 +118,10 @@ helm-check:
 	check $(APP_CHART) $(HELM_CHECK_SECRETS); \
 	check $(APP_CHART) -f $(APP_CHART)/values-dev.yaml $(HELM_CHECK_SECRETS); \
 	check $(APP_CHART) -f $(APP_CHART)/values-prod.yaml; \
+	if output=$$(helm template check $(APP_CHART) $(HELM_CHECK_SECRETS) --set-string config.ADDRESS=:18080 2>&1); then \
+		echo 'expected Helm to reject config.ADDRESS=:18080' >&2; exit 1; \
+	fi; \
+	case "$$output" in *'schema(s)'*config[./]ADDRESS*) ;; *) printf '%s\n' "$$output" >&2; exit 1 ;; esac; \
 	check $(DEPS_CHART); \
 	check $(DEPS_CHART) --set metrics.serviceMonitor.enabled=true
 
