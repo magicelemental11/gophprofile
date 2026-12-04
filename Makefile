@@ -94,8 +94,18 @@ k8s-up:
 	$(MAKE) k8s-deploy
 
 k8s-down: k8s-check
-	-$(HELM) uninstall gophprofile --namespace gophprofile --wait --timeout 10m
-	-$(HELM) uninstall gophprofile-deps --namespace gophprofile-deps --wait --timeout 10m
+	@uninstall_if_present() { \
+		if output=$$($(HELM) uninstall "$$1" --namespace "$$1" --wait --timeout 10m 2>&1); then \
+			printf '%s\n' "$$output"; \
+		else \
+			status=$$?; \
+			case "$$output" in \
+				"Error: uninstall: Release not loaded: $$1: release: not found") printf 'release "%s" already absent\n' "$$1" ;; \
+				*) printf '%s\n' "$$output" >&2; return "$$status" ;; \
+			esac; \
+		fi; \
+	}; \
+	uninstall_if_present gophprofile && uninstall_if_present gophprofile-deps
 
 APP_CHART := deploy/helm/gophprofile
 DEPS_CHART := deploy/helm/gophprofile-deps

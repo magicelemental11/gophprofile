@@ -66,6 +66,8 @@ make up
 curl -fsS --retry 30 --retry-connrefused --retry-delay 2 --retry-max-time 90 --max-time 5 http://localhost:8080/health
 ```
 
+Docker проверяет, что HTTP-сервер отвечает на `/livez`, без обращения к зависимостям. Команда выше проверяет `/health`: он также проверяет PostgreSQL, RabbitMQ и MinIO.
+
 Веб-интерфейс — [localhost:8080](http://localhost:8080/), галерея — `/web/gallery/{user_id}`. `make logs` показывает логи server и worker, `make down` останавливает стенд без удаления томов. Вместе с приложением запускается [стек наблюдаемости](#docker-compose). На Linux для OpenSearch задайте `sudo sysctl -w vm.max_map_count=262144`. Если сборка падает на `go mod download` с сетевой ошибкой, проверьте доступ к `proxy.golang.org` из Docker и настройки прокси Docker Desktop.
 
 `make env` создаёт `.env` из `.env.example` со случайными паролями и не перезаписывает существующий файл. Если файл от старой версии, дополните его по `.env.example`, в частности `GRAFANA_ADMIN_PASSWORD`. Пароли зависимостей должны быть URL-safe: они используются в строках подключения. Не меняйте пароли PostgreSQL или RabbitMQ в `.env` без смены учётных данных в самих сервисах: существующие тома уже инициализированы.
@@ -147,7 +149,7 @@ kubectl -n gophprofile delete job gophprofile-migrate
 
 ### Остановка и диагностика
 
-`make k8s-down` удаляет релизы приложения и зависимостей, но оставляет namespace, PVC зависимостей, их Secret, monitoring, ingress-nginx и metrics-server. Если стенд нужен с нуля, сначала сохраните данные и согласуйте удаление namespace/PVC: это уничтожит локальную БД, файлы и очереди. Если инфраструктура больше никому не нужна, её можно снять отдельно: `helm uninstall ingress-nginx -n ingress-nginx`, `helm uninstall monitoring -n monitoring`, `helm uninstall metrics-server -n kube-system`. CRD мониторинга оставьте, если ими пользуются другие релизы.
+`make k8s-down` удаляет релизы приложения и зависимостей, но оставляет namespace, PVC зависимостей, их Secret, monitoring, ingress-nginx и metrics-server. Отсутствующий релиз пропускается, а ошибка доступа или таймаут прерывают команду. Если стенд нужен с нуля, сначала сохраните данные и согласуйте удаление namespace/PVC: это уничтожит локальную БД, файлы и очереди. Если инфраструктура больше никому не нужна, её можно снять отдельно: `helm uninstall ingress-nginx -n ingress-nginx`, `helm uninstall monitoring -n monitoring`, `helm uninstall metrics-server -n kube-system`. CRD мониторинга оставьте, если ими пользуются другие релизы.
 
 | Симптом | Проверка |
 |---|---|
