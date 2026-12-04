@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/magicelemental11/gophprofile/migrations"
 )
@@ -26,14 +25,15 @@ var ErrSchemaNotReady = errors.New("database schema is not ready")
 
 // Open is New that keeps retrying until the database answers or wait runs out.
 func Open(ctx context.Context, dsn string, wait time.Duration, log *slog.Logger) (*Repository, error) {
-	if _, err := pgxpool.ParseConfig(dsn); err != nil {
-		return nil, fmt.Errorf("parse DSN: %w", err)
+	cfg, err := parsePoolConfig(dsn)
+	if err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	delay := openBaseDelay
 	for {
-		r, err := New(ctx, dsn)
+		r, err := connect(ctx, cfg)
 		if err == nil {
 			return r, nil
 		}

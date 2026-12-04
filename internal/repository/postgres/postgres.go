@@ -40,11 +40,23 @@ type Repository struct {
 
 // New connects to the database at dsn. Queries made within a recorded span get child spans.
 func New(ctx context.Context, dsn string) (*Repository, error) {
+	cfg, err := parsePoolConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, cfg)
+}
+
+func parsePoolConfig(dsn string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse DSN: %w", err)
+		return nil, errors.New("parse DSN: invalid PostgreSQL configuration")
 	}
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
+	return cfg, nil
+}
+
+func connect(ctx context.Context, cfg *pgxpool.Config) (*Repository, error) {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)

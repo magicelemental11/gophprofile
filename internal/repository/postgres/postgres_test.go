@@ -21,6 +21,7 @@ func TestNewErrorHidesPassword(t *testing.T) {
 		"postgres://app:" + password + "@127.0.0.1:1/none?sslmode=bogus",
 		"host=127.0.0.1 port=1 user=app password=" + password + " connect_timeout=1",
 		"host=127.0.0.1 port=x user=app password=" + password,
+		"host=127.0.0.1 port=x user=app password = " + password,
 		"postgres://app:" + password + "@127.0.0.1:x/none",
 		"postgres://app:" + password + "%zz@127.0.0.1:1/none",
 	} {

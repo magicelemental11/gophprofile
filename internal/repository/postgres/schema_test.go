@@ -87,8 +87,11 @@ func TestOpenGivesUpAfterWait(t *testing.T) {
 
 func TestOpenBadDSNFailsAtOnce(t *testing.T) {
 	start := time.Now()
-	_, err := Open(context.Background(), "::bad::", time.Minute, slog.New(slog.DiscardHandler))
+	const password = "test-password"
+	dsn := "host=127.0.0.1 port=x user=app password = " + password
+	_, err := Open(context.Background(), dsn, time.Minute, slog.New(slog.DiscardHandler))
 	require.ErrorContains(t, err, "parse DSN")
+	assert.NotContains(t, err.Error(), password)
 	assert.Less(t, time.Since(start), time.Second)
 }
 
