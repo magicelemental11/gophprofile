@@ -24,9 +24,8 @@ config:
   WORKER_PREFETCH: "2"
   WORKER_MAX_RETRIES: "5"
 
-# Credentials as DATABASE_DSN, AMQP_URL, S3_ACCESS_KEY and S3_SECRET_KEY.
 secret:
-  # Name of a Secret created outside the chart with those keys; the chart then renders none.
+  # Skips Secret creation; the existing Secret must have DATABASE_DSN, AMQP_URL, S3_ACCESS_KEY and S3_SECRET_KEY.
   existingSecret: ""
   databaseDSN: ""
   amqpURL: ""
@@ -58,7 +57,6 @@ containerSecurityContext:
 networkPolicy:
   enabled: true
   ingress:
-    # Reaches the server http port.
     controller:
       - namespaceSelector:
           matchLabels:
@@ -67,7 +65,7 @@ networkPolicy:
           matchLabels:
             app.kubernetes.io/name: ingress-nginx
             app.kubernetes.io/component: controller
-    # Scrapes the metrics ports of the server and worker.
+    # These peers can reach only the metrics ports on server and worker.
     monitoring:
       - namespaceSelector:
           matchLabels:
@@ -115,7 +113,6 @@ networkPolicy:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: minio
-    # OpenTelemetry collector for OTEL_EXPORTER_OTLP_ENDPOINT.
     otlp:
       enabled: false
       ports:
@@ -173,7 +170,6 @@ worker:
     maxUnavailable: 1
   topologySpreadConstraints:
     - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
-  # Decodes the original and resizes it for each message in flight.
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "1", memory: 1Gi}

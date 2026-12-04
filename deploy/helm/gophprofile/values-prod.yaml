@@ -1,7 +1,6 @@
 # Production: managed PostgreSQL, RabbitMQ and S3 outside the cluster, image from GHCR.
 image:
   repository: ghcr.io/magicelemental11/gophprofile
-  # Defaults to the chart appVersion, published by the image workflow for tag v<appVersion>.
   tag: ""
 
 config:

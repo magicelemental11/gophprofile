@@ -131,6 +131,7 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	}
 	lg.InfoContext(ctx, "worker started", slog.Any("queues", queues))
 
+	pendingConsumerResults := len(consumers)
 	var runErr error
 	select {
 	case <-ctx.Done():
@@ -140,7 +141,7 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 			runErr = fmt.Errorf("broker connection lost: %w", amqpErr)
 		}
 	case runErr = <-errCh:
-		queues = queues[1:]
+		pendingConsumerResults--
 	case runErr = <-metricsErr:
 	}
 	stopping.Store(true)
@@ -148,7 +149,7 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	cancel()
 	timer := time.NewTimer(shutdownTimeout)
 	defer timer.Stop()
-	for range queues {
+	for range pendingConsumerResults {
 		select {
 		case err := <-errCh:
 			if err != nil && runErr == nil {

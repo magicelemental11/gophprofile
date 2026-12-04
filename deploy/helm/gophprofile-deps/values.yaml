@@ -1,7 +1,7 @@
-# Default StorageClass for all PersistentVolumeClaims; "standard" is local-path on Docker Desktop (kind).
+# Docker Desktop (kind) backs "standard" with local-path.
 storageClass: standard
 
-# Secret with credentials; existing values are kept across upgrades, empty passwords are generated.
+# Existing passwords survive upgrades; empty passwords are generated.
 auth:
   postgresPassword: ""
   rabbitmqPassword: ""

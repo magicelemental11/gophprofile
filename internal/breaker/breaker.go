@@ -15,10 +15,10 @@ import (
 	"github.com/magicelemental11/gophprofile/internal/domain"
 )
 
-// State is the state of a breaker.
+// State describes whether the breaker admits new calls.
 type State = gobreaker.State
 
-// States of a breaker.
+// A closed breaker admits traffic, a half-open breaker admits probes, and an open breaker rejects calls.
 const (
 	StateClosed   = gobreaker.StateClosed
 	StateHalfOpen = gobreaker.StateHalfOpen
@@ -31,20 +31,18 @@ func metricValue(s State) int {
 	return slices.Index(states[:], s)
 }
 
-// Settings tune a breaker; zero fields take the defaults.
+// Settings tunes failure detection and recovery probes.
 type Settings struct {
-	// Window is the rolling period, in 10 buckets, over which failures are counted while closed (10s).
+	// Window is split into ten buckets for rolling failure counts while closed.
 	Window time.Duration
-	// MinRequests is how many requests in the window are needed before FailureRatio applies (5).
-	MinRequests uint32
-	// FailureRatio of failed requests in the window opens the breaker (0.5).
+	// MinRequests must be reached within Window before FailureRatio applies.
+	MinRequests  uint32
 	FailureRatio float64
-	// ConsecutiveFailures open the breaker however long the calls took (5).
+	// ConsecutiveFailures can span windows and trip the breaker before MinRequests is reached.
 	ConsecutiveFailures uint32
-	// Timeout is how long the breaker stays open before letting probe requests through (15s).
+	// Timeout is how long the breaker stays open before letting probe requests through.
 	Timeout time.Duration
-	// MaxRequests is how many probe requests are let through while half-open; that many
-	// successes in a row close the breaker (3).
+	// MaxRequests caps half-open probes; that many successes in a row close the breaker.
 	MaxRequests uint32
 	// Logger receives state changes; slog.Default by default.
 	Logger *slog.Logger
@@ -52,7 +50,7 @@ type Settings struct {
 
 const windowBuckets = 10
 
-// Default settings.
+// Defaults used by New when callers leave settings unset.
 const (
 	DefaultWindow              = 10 * time.Second
 	DefaultMinRequests         = 5
