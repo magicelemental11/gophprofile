@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -46,6 +45,7 @@ func (c *Consumer) Ping(ctx context.Context) error {
 }
 
 // Run handles messages until ctx is done or the subscription is lost. Call it once at a time.
+// One handler runs at a time; prefetch only bounds unacknowledged deliveries.
 // Started handlers get a bounded time to finish; unacked messages return to the queue.
 func (c *Consumer) Run(ctx context.Context, prefetch int, h Handler) error {
 	if ctx.Err() != nil {
@@ -75,21 +75,20 @@ func (c *Consumer) Run(ctx context.Context, prefetch int, h Handler) error {
 	defer cancel()
 	c.active.Store(&subscription{channel: ch, stopped: ctx.Done()})
 
-	var wg sync.WaitGroup
-	for range prefetch {
-		wg.Go(func() {
-			for d := range deliveries {
-				if ctx.Err() != nil {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case d, ok := <-deliveries:
+				if !ok || ctx.Err() != nil {
 					return
 				}
 				handle(ctx, c.queue, d, h)
 			}
-		})
-	}
-	done := make(chan struct{})
-	go func() {
-		wg.Wait()
-		close(done)
+		}
 	}()
 
 	var runErr error

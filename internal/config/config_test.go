@@ -59,6 +59,16 @@ func TestLoadMigrateOnStart(t *testing.T) {
 	assert.True(t, w.MigrateOnStart)
 }
 
+func TestWorkerPrefetchFitsAMQPQoS(t *testing.T) {
+	t.Setenv("WORKER_PREFETCH", "65536")
+	_, err := LoadWorker(requiredArgs)
+	require.ErrorContains(t, err, "prefetch")
+
+	cfg, err := LoadWorker(append([]string{"-prefetch", "65535"}, requiredArgs...))
+	require.NoError(t, err)
+	require.Equal(t, 65535, cfg.Prefetch)
+}
+
 func TestLoadMigrate(t *testing.T) {
 	cfg, err := LoadMigrate([]string{"-d", "postgres://flag/db"})
 	require.NoError(t, err)

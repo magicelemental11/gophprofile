@@ -355,6 +355,8 @@ Critical: за последнюю минуту breaker был `open` хотя б
 | `SHUTDOWN_DELAY` / `SHUTDOWN_TIMEOUT` | `-shutdown-delay` / `-shutdown-timeout` | `5s` / `125s` | server |
 | `WORKER_PREFETCH` / `WORKER_MAX_RETRIES` | `-prefetch` / `-max-retries` | `10` / `5` | worker |
 
+`WORKER_PREFETCH` задаёт только AMQP QoS на подписку (от 1 до 65535). В процессе worker одна подписка последовательно обрабатывает изображения, а отдельная подписка обслуживает удаления, не ожидая освобождения слота обработки. При незаданном `GOMEMLIMIT` worker использует мягкий лимит памяти Go в 700 МиБ, чтобы сборщик не удерживал декодированные буферы между большими PNG. Это не заменяет лимит контейнера в 1 ГиБ.
+
 ## Разработка и тесты
 
 Go 1.26. Для запуска Go-процессов с локальными зависимостями выполните `test -f .env || make env`, затем `make up-deps`; в отдельных терминалах — `make run-server` и `make run-worker`. `make migrate` применяет встроенные миграции отдельно. `make build` собирает все три бинарника. Веб-интерфейс основан на [шаблоне курса](https://github.com/Yandex-Practicum/go-avatar-service-template) (MIT).

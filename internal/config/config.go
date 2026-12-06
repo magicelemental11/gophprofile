@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"net/netip"
 	"os"
 	"strings"
@@ -160,7 +161,7 @@ func LoadWorker(args []string) (Worker, error) {
 	var cfg Worker
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	registerCommon(fs, &cfg.Common, ":9092")
-	fs.IntVar(&cfg.Prefetch, "prefetch", 10, "messages taken from the broker at once (env WORKER_PREFETCH)")
+	fs.IntVar(&cfg.Prefetch, "prefetch", 10, "unacknowledged deliveries allowed per AMQP subscription (env WORKER_PREFETCH)")
 	fs.IntVar(&cfg.MaxRetries, "max-retries", 5, "processing attempts per message (env WORKER_MAX_RETRIES)")
 	if err := parse(fs, args, append(workerBindings, commonBindings...)); err != nil {
 		return Worker{}, err
@@ -168,8 +169,11 @@ func LoadWorker(args []string) (Worker, error) {
 	if err := cfg.validate(); err != nil {
 		return Worker{}, err
 	}
-	if cfg.Prefetch <= 0 || cfg.MaxRetries <= 0 {
-		return Worker{}, errors.New("prefetch and max retries must be positive")
+	if cfg.Prefetch <= 0 || cfg.Prefetch > math.MaxUint16 {
+		return Worker{}, fmt.Errorf("prefetch must be between 1 and %d", math.MaxUint16)
+	}
+	if cfg.MaxRetries <= 0 {
+		return Worker{}, errors.New("max retries must be positive")
 	}
 	return cfg, nil
 }

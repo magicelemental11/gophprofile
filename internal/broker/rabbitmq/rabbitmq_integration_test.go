@@ -76,6 +76,55 @@ func TestPublishConsume(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+func TestProcessingPrefetchDoesNotIncreaseHandlerConcurrency(t *testing.T) {
+	b, err := Dial(testURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	entered := make(chan Message, 3)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	consumer := b.Consumer(QueueProcessing)
+	go func() {
+		done <- consumer.Run(ctx, 10, func(ctx context.Context, m Message) error {
+			entered <- m
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	for _, id := range ids {
+		require.NoError(t, b.Publish(ctx, domain.Event{ID: id, RoutingKey: domain.RoutingUploaded, Payload: []byte(`{}`)}))
+	}
+	for _, id := range ids {
+		select {
+		case m := <-entered:
+			require.Equal(t, id, m.ID)
+		case <-time.After(5 * time.Second):
+			t.Fatal("message did not enter the handler")
+		}
+		select {
+		case m := <-entered:
+			t.Fatalf("message %s entered while %s was still active", m.ID, id)
+		case <-time.After(100 * time.Millisecond):
+		}
+		select {
+		case release <- struct{}{}:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not release its slot")
+		}
+	}
+	cancel()
+	require.NoError(t, <-done)
+}
+
 func TestFailedMessageGoesToDeadLetter(t *testing.T) {
 	b, err := Dial(testURL)
 	require.NoError(t, err)

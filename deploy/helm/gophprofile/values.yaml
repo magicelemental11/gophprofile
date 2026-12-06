@@ -173,7 +173,7 @@ worker:
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "1", memory: 1Gi}
-  goMemLimit: 800MiB
+  goMemLimit: 700MiB
   # Lets the message in flight finish; one interrupted mid-retry goes back to the queue.
   terminationGracePeriodSeconds: 60
 
