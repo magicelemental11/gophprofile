@@ -138,6 +138,8 @@ helm history gophprofile -n gophprofile
 
 Для отката задайте `REVISION` по выводу `helm history` и выполните `helm rollback gophprofile "$REVISION" -n gophprofile --wait --timeout 10m`. Откат Helm возвращает манифесты, **не схему БД**; сначала убедитесь, что версия схемы совместима с выбранной ревизией.
 
+Мигратор ждёт подключения до 60 с (`MIGRATE_WAIT`), затем ограничивает весь этап изменения схемы 180 с. Чтение версии ограничено 5 с. На выделенной сессии PostgreSQL действуют `lock_timeout=5s` и `statement_timeout=20s`, в том числе для `-force`. Эти ограничения не меняют бюджеты обычных запросов server и worker. По SIGTERM команда отменяет SQL и завершается с ошибкой; если отметка `dirty` уже записана, автоматического `-force` нет. У Helm Job внешний дедлайн 300 с и grace period pod 30 с.
+
 **Если упала миграция:** `kubectl -n gophprofile logs job/gophprofile-migrate --all-containers=true` и `helm status gophprofile -n gophprofile` покажут ошибку Job и состояние `failed`. На upgrade старые поды могут продолжать работать, но новые с `MIGRATE_ON_START=false` не стартуют при `dirty`. Сделайте резервную копию и проверьте фактическую схему: если неудачная транзакция откатилась (либо вы восстановили схему), снимите `dirty`, указав её действительную версию `SCHEMA_VERSION`:
 
 ```sh

@@ -101,6 +101,6 @@ func TestForceRejectsUnknownVersion(t *testing.T) {
 	r, _ := newFakeRepo(t)
 
 	for _, v := range []int{-1, int(latest) + 1} {
-		assert.ErrorIs(t, r.Force(v), ErrUnknownVersion, "version %d", v)
+		assert.ErrorIs(t, r.Force(t.Context(), v), ErrUnknownVersion, "version %d", v)
 	}
 }

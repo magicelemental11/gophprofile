@@ -107,7 +107,7 @@ func run(ctx context.Context, stop context.CancelFunc, cfg config.Worker, lg *sl
 	}
 	defer repo.Close()
 	if cfg.MigrateOnStart {
-		err = repo.Migrate()
+		err = repo.Migrate(ctx)
 	} else {
 		err = repo.CheckSchema(ctx)
 	}

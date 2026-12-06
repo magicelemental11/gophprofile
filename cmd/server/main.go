@@ -88,7 +88,7 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 		}
 	}()
 	if cfg.MigrateOnStart {
-		err = repo.Migrate()
+		err = repo.Migrate(ctx)
 	} else {
 		err = repo.CheckSchema(ctx)
 	}

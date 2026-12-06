@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/magicelemental11/gophprofile/internal/config"
 	"github.com/magicelemental11/gophprofile/internal/logger"
@@ -42,19 +43,21 @@ func run(ctx context.Context, cfg config.Migrate, lg *slog.Logger) error {
 		return err
 	}
 	defer repo.Close()
-	from, dirty, err := repo.SchemaVersion(ctx)
+	ctx, cancel := context.WithTimeout(ctx, postgres.MigrationTimeout)
+	defer cancel()
+	from, dirty, err := readSchemaVersion(ctx, repo)
 	if err != nil {
 		return err
 	}
 	if cfg.Force >= 0 {
 		lg.WarnContext(ctx, "forcing schema version", slog.Uint64("from", uint64(from)), slog.Bool("dirty", dirty), slog.Int("to", cfg.Force))
-		return repo.Force(cfg.Force)
+		return repo.Force(ctx, cfg.Force)
 	}
 	lg.InfoContext(ctx, "migrating", slog.String("app_version", version), slog.Uint64("schema_version", uint64(from)), slog.Bool("dirty", dirty))
-	if err := repo.Migrate(); err != nil {
+	if err := repo.Migrate(ctx); err != nil {
 		return err
 	}
-	to, _, err := repo.SchemaVersion(ctx)
+	to, _, err := readSchemaVersion(ctx, repo)
 	if err != nil {
 		return err
 	}
@@ -64,4 +67,10 @@ func run(ctx context.Context, cfg config.Migrate, lg *slog.Logger) error {
 	}
 	lg.InfoContext(ctx, "migrations applied", slog.Uint64("from", uint64(from)), slog.Uint64("to", uint64(to)))
 	return nil
+}
+
+func readSchemaVersion(ctx context.Context, repo *postgres.Repository) (uint, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return repo.SchemaVersion(ctx)
 }

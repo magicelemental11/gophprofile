@@ -7,13 +7,9 @@ import (
 	"fmt"
 
 	"github.com/exaring/otelpgx"
-	"github.com/golang-migrate/migrate/v4"
-	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -21,8 +17,6 @@ import (
 
 	"github.com/magicelemental11/gophprofile/internal/domain"
 	"github.com/magicelemental11/gophprofile/internal/telemetry"
-
-	"github.com/magicelemental11/gophprofile/migrations"
 )
 
 type db interface {
@@ -76,56 +70,6 @@ func (r *Repository) Close() {
 // Ping checks that the database answers.
 func (r *Repository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
-}
-
-// Migrate applies the embedded migrations.
-func (r *Repository) Migrate() error {
-	return r.withMigrator(func(m *migrate.Migrate) error {
-		if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-			return fmt.Errorf("apply migrations: %w", err)
-		}
-		return nil
-	})
-}
-
-// ErrUnknownVersion means the version is not one of the embedded migrations.
-var ErrUnknownVersion = errors.New("unknown schema version")
-
-// Force records version as applied and clears the dirty flag without running any SQL. It is the
-// recovery step after a failed migration whose changes were rolled back or repaired by hand.
-func (r *Repository) Force(version int) error {
-	latest, err := migrations.Latest()
-	if err != nil {
-		return err
-	}
-	if version < 0 || version > int(latest) {
-		return fmt.Errorf("%w: %d, embedded migrations go up to %d", ErrUnknownVersion, version, latest)
-	}
-	return r.withMigrator(func(m *migrate.Migrate) error {
-		if err := m.Force(version); err != nil {
-			return fmt.Errorf("force schema version: %w", err)
-		}
-		return nil
-	})
-}
-
-func (r *Repository) withMigrator(fn func(*migrate.Migrate) error) error {
-	src, err := iofs.New(migrations.FS, ".")
-	if err != nil {
-		return fmt.Errorf("open migrations: %w", err)
-	}
-	db := stdlib.OpenDBFromPool(r.pool)
-	defer db.Close()
-	driver, err := pgxmigrate.WithInstance(db, &pgxmigrate.Config{})
-	if err != nil {
-		return fmt.Errorf("create migration driver: %w", err)
-	}
-	m, err := migrate.NewWithInstance("iofs", src, "pgx5", driver)
-	if err != nil {
-		return fmt.Errorf("create migrator: %w", err)
-	}
-	defer m.Close()
-	return fn(m)
 }
 
 const tracerName = "github.com/magicelemental11/gophprofile/internal/repository/postgres"

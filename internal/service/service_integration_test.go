@@ -54,7 +54,7 @@ func startDeps(t *testing.T) (*postgres.Repository, *s3.Storage) {
 	repo, err := postgres.New(ctx, dsn)
 	require.NoError(t, err)
 	t.Cleanup(repo.Close)
-	require.NoError(t, repo.Migrate())
+	require.NoError(t, repo.Migrate(ctx))
 
 	mc, err := tcminio.Run(ctx, "pgsty/minio:RELEASE.2026-08-04T00-00-00Z",
 		tcminio.WithUsername("gopher"), tcminio.WithPassword("gopher-secret"))

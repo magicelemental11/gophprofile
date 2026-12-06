@@ -59,7 +59,7 @@ func TestWorkerSIGTERMRequeuesBlockedAndPrefetchedMessages(t *testing.T) {
 
 	repo, err := postgres.New(ctx, dsn)
 	require.NoError(t, err)
-	require.NoError(t, repo.Migrate())
+	require.NoError(t, repo.Migrate(ctx))
 	repo.Close()
 	conn, err := pgx.Connect(ctx, dsn)
 	require.NoError(t, err)
