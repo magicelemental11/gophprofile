@@ -55,6 +55,28 @@ func TestOpensOnFailureRatio(t *testing.T) {
 	assert.Equal(t, StateOpen, b.State(), "3 failures of 6 requests is 50%")
 }
 
+func TestFailureRatioIgnoresUnfinishedCalls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBreaker(t)
+		release := make(chan struct{})
+		defer close(release)
+		for range 8 {
+			go func() { _ = b.Do(func() error { <-release; return nil }) }()
+		}
+		synctest.Wait()
+
+		for range 2 {
+			fail(b, 1, nil)
+			fail(b, 1, errDown)
+		}
+		require.Equal(t, StateClosed, b.State(), "only four calls completed")
+		fail(b, 1, context.Canceled)
+		require.Equal(t, StateClosed, b.State())
+		fail(b, 1, errDown)
+		require.Equal(t, StateOpen, b.State(), "three of five completed calls failed before any pending call returned")
+	})
+}
+
 func TestFewRequestsDoNotOpen(t *testing.T) {
 	b := newBreaker(t)
 	fail(b, 1, nil)

@@ -36,7 +36,7 @@ func metricValue(s State) int {
 type Settings struct {
 	// Window is split into ten buckets for rolling failure counts while closed.
 	Window time.Duration
-	// MinRequests must be reached within Window before FailureRatio applies.
+	// MinRequests is the number of completed, non-excluded calls needed before FailureRatio applies.
 	MinRequests  uint32
 	FailureRatio float64
 	// ConsecutiveFailures can span windows and trip the breaker before MinRequests is reached.
@@ -85,8 +85,8 @@ func New(name string, s Settings) *Breaker {
 			if b.failures >= s.ConsecutiveFailures {
 				return true
 			}
-			requests := c.Requests - c.TotalExclusions
-			return requests >= s.MinRequests && float64(c.TotalFailures) >= s.FailureRatio*float64(requests)
+			completed := c.TotalSuccesses + c.TotalFailures
+			return completed >= s.MinRequests && float64(c.TotalFailures) >= s.FailureRatio*float64(completed)
 		},
 		OnStateChange: func(name string, from, to State) {
 			b.failures = 0
