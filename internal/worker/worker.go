@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	baseDelay = 500 * time.Millisecond
-	maxDelay  = 30 * time.Second
+	baseDelay   = 500 * time.Millisecond
+	maxDelay    = 30 * time.Second
+	markTimeout = 5 * time.Second
 )
 
 // Message is a broker message reduced to what the worker needs: id, routing key and body.
@@ -63,8 +64,8 @@ func New(proc Processor, metrics Metrics, log *slog.Logger, maxRetries int) *Wor
 	return &Worker{proc: proc, metrics: metrics, log: log, maxRetries: maxRetries, sleep: sleepContext}
 }
 
-// Handle processes one message. A returned error means the message is given up on
-// and should go to the dead-letter queue.
+// Handle classifies a failed message for dead-lettering unless the context ended, in which
+// case it returns the context error for redelivery. A completed message can still be acknowledged.
 func (w *Worker) Handle(ctx context.Context, m Message) error {
 	start := time.Now()
 	op := operationOf(m.RoutingKey)
@@ -74,6 +75,10 @@ func (w *Worker) Handle(ctx context.Context, m Message) error {
 	if errors.Is(err, service.ErrDuplicate) {
 		outcome, err = domain.OutcomeSkipped, nil
 		log.InfoContext(ctx, "message already handled")
+	}
+	if err != nil && ctx.Err() != nil {
+		log.InfoContext(ctx, "message interrupted by shutdown", slog.Any("error", err))
+		return errors.Join(err, ctx.Err())
 	}
 	w.metrics.ObserveMessage(ctx, op, outcome, time.Since(start))
 	if err != nil {
@@ -113,12 +118,14 @@ func (w *Worker) handle(ctx context.Context, m Message, op string, log *slog.Log
 		return fmt.Errorf("%w: unknown routing key %q", service.ErrPermanent, m.RoutingKey)
 	}
 
-	err := w.retry(ctx, op, log, func() error { return w.proc.Process(ctx, m.ID, ev) })
-	if errors.Is(err, service.ErrDuplicate) {
+	err := w.retry(ctx, op, log, func(ctx context.Context) error { return w.proc.Process(ctx, m.ID, ev) })
+	if errors.Is(err, service.ErrDuplicate) || ctx.Err() != nil {
 		return err
 	}
 	if err != nil {
-		if errFail := w.proc.MarkFailed(context.WithoutCancel(ctx), ev.AvatarID); errFail != nil {
+		markCtx, cancel := context.WithTimeout(ctx, markTimeout)
+		defer cancel()
+		if errFail := w.proc.MarkFailed(markCtx, ev.AvatarID); errFail != nil {
 			log.ErrorContext(ctx, "mark avatar failed", slog.String("avatar_id", ev.AvatarID), slog.Any("error", errFail))
 		}
 		return err
@@ -132,7 +139,7 @@ func (w *Worker) deleteFiles(ctx context.Context, m Message, op string, log *slo
 	if err := decode(m.Body, &ev); err != nil {
 		return err
 	}
-	if err := w.retry(ctx, op, log, func() error { return w.proc.DeleteFiles(ctx, m.ID, ev) }); err != nil {
+	if err := w.retry(ctx, op, log, func(ctx context.Context) error { return w.proc.DeleteFiles(ctx, m.ID, ev) }); err != nil {
 		return err
 	}
 	log.InfoContext(ctx, "avatar files deleted", slog.String("avatar_id", ev.AvatarID), slog.Int("keys", len(ev.S3Keys)))
@@ -146,16 +153,23 @@ func decode(body []byte, v any) error {
 	return nil
 }
 
-func (w *Worker) retry(ctx context.Context, op string, log *slog.Logger, fn func() error) error {
+func (w *Worker) retry(ctx context.Context, op string, log *slog.Logger, fn func(ctx context.Context) error) error {
 	var err error
 	for attempt := range w.maxRetries {
-		if err = fn(); err == nil || errors.Is(err, service.ErrPermanent) || errors.Is(err, service.ErrDuplicate) {
+		if ctx.Err() != nil {
+			return errors.Join(err, ctx.Err())
+		}
+		if err = fn(ctx); err == nil || ctx.Err() != nil || errors.Is(err, service.ErrPermanent) || errors.Is(err, service.ErrDuplicate) {
 			return err
 		}
 		if attempt == w.maxRetries-1 {
 			break
 		}
 		delay := backoff(attempt)
+		var unavailable *domain.UnavailableError
+		if errors.As(err, &unavailable) {
+			delay = max(delay, unavailable.RetryAfter)
+		}
 		w.metrics.Retried(op)
 		log.WarnContext(ctx, "attempt failed, retrying", slog.Int("attempt", attempt+1), slog.Duration("delay", delay), slog.Any("error", err))
 		trace.SpanFromContext(ctx).AddEvent("retry", trace.WithAttributes(

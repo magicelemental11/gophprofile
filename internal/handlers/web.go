@@ -137,6 +137,7 @@ func (h *webHandler) receiveForm(w http.ResponseWriter, r *http.Request) (string
 
 func (h *webHandler) failPage(w http.ResponseWriter, r *http.Request, uid string, err error) {
 	code, body := h.classify(r.Context(), err)
+	setRetryAfter(w, err)
 	msg := body.Error
 	if body.Details != "" {
 		msg += ": " + body.Details

@@ -1,0 +1,258 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "config", "secret", "server", "worker", "migrate", "service", "ingress"],
+  "properties": {
+    "global": {"type": "object"},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "tag": {"type": "string"},
+        "pullPolicy": {"enum": ["Always", "IfNotPresent", "Never"]}
+      }
+    },
+    "config": {
+      "type": "object",
+      "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]*$"},
+      "properties": {
+        "ADDRESS": {"enum": ["", ":8080"]}
+      },
+      "additionalProperties": {"type": "string"}
+    },
+    "secret": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {"type": "string"},
+        "databaseDSN": {"type": "string"},
+        "amqpURL": {"type": "string"},
+        "s3AccessKey": {"type": "string"},
+        "s3SecretKey": {"type": "string"},
+        "fromDeps": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "namespace": {"type": "string"},
+            "secretName": {"type": "string"},
+            "postgresAddress": {"type": "string"},
+            "postgresDatabase": {"type": "string"},
+            "rabbitmqAddress": {"type": "string"}
+          }
+        }
+      }
+    },
+    "podSecurityContext": {"type": "object"},
+    "containerSecurityContext": {"type": "object"},
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "ingress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["controller", "monitoring"],
+          "properties": {
+            "controller": {"$ref": "#/definitions/peers"},
+            "monitoring": {"$ref": "#/definitions/peers"}
+          }
+        },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dns", "postgres", "rabbitmq", "s3"],
+          "properties": {
+            "dns": {"$ref": "#/definitions/egressRule"},
+            "postgres": {"$ref": "#/definitions/egressRule"},
+            "rabbitmq": {"$ref": "#/definitions/egressRule"},
+            "s3": {"$ref": "#/definitions/egressRule"},
+            "otlp": {"$ref": "#/definitions/egressRule"}
+          }
+        }
+      },
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {"required": ["ingress", "egress"]}
+    },
+    "server": {"$ref": "#/definitions/workload"},
+    "worker": {"$ref": "#/definitions/workload"},
+    "migrate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 1},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "service": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535}
+      }
+    },
+    "ingress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "className": {"type": "string"},
+        "host": {"type": "string", "minLength": 1},
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {"type": "string"}
+        },
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "secretName": {"type": "string"}
+          }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "serviceMonitor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "interval": {"type": "string", "pattern": "^([0-9]+(ms|s|m|h))+$"},
+            "labels": {"$ref": "#/definitions/stringMap"}
+          }
+        },
+        "prometheusRule": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "labels": {"$ref": "#/definitions/stringMap"}
+          }
+        },
+        "dashboards": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "labels": {"$ref": "#/definitions/stringMap"},
+            "annotations": {"$ref": "#/definitions/stringMap"}
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "stringMap": {
+      "type": "object",
+      "additionalProperties": {"type": "string"}
+    },
+    "peers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "object", "minProperties": 1}
+    },
+    "egressRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ports", "to"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "ports": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "object", "required": ["port"]}
+        },
+        "to": {"type": "array", "items": {"type": "object", "minProperties": 1}}
+      },
+      "if": {"not": {"properties": {"enabled": {"const": false}}, "required": ["enabled"]}},
+      "then": {"properties": {"to": {"minItems": 1}}}
+    },
+    "quantity": {"type": ["string", "number"]},
+    "resourceList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cpu": {"$ref": "#/definitions/quantity"},
+        "memory": {"$ref": "#/definitions/quantity"}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {"$ref": "#/definitions/resourceList"},
+        "limits": {"$ref": "#/definitions/resourceList"}
+      }
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replicas", "resources"],
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 0},
+        "resources": {"$ref": "#/definitions/resources"},
+        "goMemLimit": {"type": "string"},
+        "terminationGracePeriodSeconds": {"type": "integer", "minimum": 0},
+        "autoscaling": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "minReplicas": {"type": "integer", "minimum": 1},
+            "maxReplicas": {"type": "integer", "minimum": 1},
+            "targetCPUUtilizationPercentage": {"type": "integer", "minimum": 1},
+            "targetMemoryUtilizationPercentage": {"type": "integer", "minimum": 1},
+            "behavior": {"type": "object"}
+          },
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {
+            "required": ["minReplicas", "maxReplicas"],
+            "anyOf": [
+              {"required": ["targetCPUUtilizationPercentage"]},
+              {"required": ["targetMemoryUtilizationPercentage"]}
+            ]
+          }
+        },
+        "pdb": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "minAvailable": {"type": ["integer", "string"]},
+            "maxUnavailable": {"type": ["integer", "string"]}
+          },
+          "if": {"properties": {"enabled": {"const": true}}},
+          "then": {
+            "anyOf": [{"required": ["minAvailable"]}, {"required": ["maxUnavailable"]}]
+          }
+        },
+        "topologySpreadConstraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["maxSkew", "topologyKey", "whenUnsatisfiable"],
+            "properties": {
+              "maxSkew": {"type": "integer", "minimum": 1},
+              "topologyKey": {"type": "string", "minLength": 1},
+              "whenUnsatisfiable": {"enum": ["DoNotSchedule", "ScheduleAnyway"]}
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,78 @@
+# Docker Desktop (kind) backs "standard" with local-path.
+storageClass: standard
+
+# Existing passwords survive upgrades; empty passwords are generated.
+auth:
+  postgresPassword: ""
+  rabbitmqPassword: ""
+  minioRootPassword: ""
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+postgres:
+  enabled: true
+  image: postgres:17-alpine
+  imagePullPolicy: IfNotPresent
+  # UID/GID of the postgres user in the alpine image.
+  runAsUser: 70
+  runAsGroup: 70
+  username: gophprofile
+  database: gophprofile
+  storage: 1Gi
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+
+rabbitmq:
+  enabled: true
+  image: rabbitmq:4-management-alpine
+  imagePullPolicy: IfNotPresent
+  # UID/GID of the rabbitmq user in the alpine image.
+  runAsUser: 100
+  runAsGroup: 101
+  username: gophprofile
+  plugins: [rabbitmq_management, rabbitmq_prometheus]
+  storage: 1Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
+
+minio:
+  enabled: true
+  image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+  imagePullPolicy: IfNotPresent
+  runAsUser: 1000
+  runAsGroup: 1000
+  rootUser: gophprofile
+  storage: 2Gi
+  resources:
+    requests: {cpu: 50m, memory: 256Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+networkPolicy:
+  enabled: true
+  # Namespace of the GophProfile release and the app.kubernetes.io/component values allowed to reach each service.
+  clients:
+    namespace: gophprofile
+    podLabels:
+      app.kubernetes.io/name: gophprofile
+    postgres: [server, worker, migrate]
+    rabbitmq: [server, worker]
+    minio: [server, worker]
+  # Namespace of Prometheus; it may scrape RabbitMQ :15692 and MinIO :9000.
+  monitoringNamespace: monitoring
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}

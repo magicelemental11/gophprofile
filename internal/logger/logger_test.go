@@ -32,7 +32,7 @@ func lastRecord(t *testing.T, buf *bytes.Buffer) map[string]any {
 
 func TestNewWritesJSONWithService(t *testing.T) {
 	var buf bytes.Buffer
-	l, err := New(&buf, "info", "gophprofile-server")
+	l, err := New(&buf, "info", "gophprofile-server", "")
 	require.NoError(t, err)
 
 	l.Info("started", "address", ":8080")
@@ -43,11 +43,22 @@ func TestNewWritesJSONWithService(t *testing.T) {
 	assert.Equal(t, "gophprofile-server", rec["service"])
 	assert.Equal(t, ":8080", rec["address"])
 	assert.NotContains(t, rec, "trace_id")
+	assert.NotContains(t, rec, "pod")
+}
+
+func TestNewAddsPod(t *testing.T) {
+	var buf bytes.Buffer
+	l, err := New(&buf, "info", "svc", "gophprofile-server-7d9c-x2k4f")
+	require.NoError(t, err)
+
+	l.Info("started")
+
+	assert.Equal(t, "gophprofile-server-7d9c-x2k4f", lastRecord(t, &buf)["pod"])
 }
 
 func TestNewAddsTraceFromContext(t *testing.T) {
 	var buf bytes.Buffer
-	l, err := New(&buf, "info", "svc")
+	l, err := New(&buf, "info", "svc", "")
 	require.NoError(t, err)
 	ctx, sc := spanContext(t)
 
@@ -61,15 +72,15 @@ func TestNewAddsTraceFromContext(t *testing.T) {
 
 func TestNewLevel(t *testing.T) {
 	var buf bytes.Buffer
-	l, err := New(&buf, "warn", "svc")
+	l, err := New(&buf, "warn", "svc", "")
 	require.NoError(t, err)
 	assert.False(t, l.Enabled(context.Background(), slog.LevelInfo))
 	assert.True(t, l.Enabled(context.Background(), slog.LevelWarn))
 
-	l, err = New(&buf, "DEBUG", "svc")
+	l, err = New(&buf, "DEBUG", "svc", "")
 	require.NoError(t, err)
 	assert.True(t, l.Enabled(context.Background(), slog.LevelDebug))
 
-	_, err = New(&buf, "loud", "svc")
+	_, err = New(&buf, "loud", "svc", "")
 	assert.Error(t, err)
 }

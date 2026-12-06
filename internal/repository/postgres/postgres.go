@@ -7,13 +7,9 @@ import (
 	"fmt"
 
 	"github.com/exaring/otelpgx"
-	"github.com/golang-migrate/migrate/v4"
-	pgxmigrate "github.com/golang-migrate/migrate/v4/database/pgx/v5"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/jackc/pgx/v5/stdlib"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
@@ -21,8 +17,6 @@ import (
 
 	"github.com/magicelemental11/gophprofile/internal/domain"
 	"github.com/magicelemental11/gophprofile/internal/telemetry"
-
-	"github.com/magicelemental11/gophprofile/migrations"
 )
 
 type db interface {
@@ -40,11 +34,23 @@ type Repository struct {
 
 // New connects to the database at dsn. Queries made within a recorded span get child spans.
 func New(ctx context.Context, dsn string) (*Repository, error) {
+	cfg, err := parsePoolConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	return connect(ctx, cfg)
+}
+
+func parsePoolConfig(dsn string) (*pgxpool.Config, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse DSN: %w", err)
+		return nil, errors.New("parse DSN: invalid PostgreSQL configuration")
 	}
 	cfg.ConnConfig.Tracer = otelpgx.NewTracer()
+	return cfg, nil
+}
+
+func connect(ctx context.Context, cfg *pgxpool.Config) (*Repository, error) {
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)
@@ -64,29 +70,6 @@ func (r *Repository) Close() {
 // Ping checks that the database answers.
 func (r *Repository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
-}
-
-// Migrate applies the embedded migrations.
-func (r *Repository) Migrate() error {
-	src, err := iofs.New(migrations.FS, ".")
-	if err != nil {
-		return fmt.Errorf("open migrations: %w", err)
-	}
-	db := stdlib.OpenDBFromPool(r.pool)
-	defer db.Close()
-	driver, err := pgxmigrate.WithInstance(db, &pgxmigrate.Config{})
-	if err != nil {
-		return fmt.Errorf("create migration driver: %w", err)
-	}
-	m, err := migrate.NewWithInstance("iofs", src, "pgx5", driver)
-	if err != nil {
-		return fmt.Errorf("create migrator: %w", err)
-	}
-	defer m.Close()
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("apply migrations: %w", err)
-	}
-	return nil
 }
 
 const tracerName = "github.com/magicelemental11/gophprofile/internal/repository/postgres"

@@ -1,0 +1,34 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy -}}
+{{- $appEgress := list "dns" "postgres" "rabbitmq" "s3" "otlp" -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gophprofile.fullname" . }}-default-deny
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Chart.Name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+---
+{{- $ingress := dict
+  "from" $np.ingress.controller
+  "ports" (list (dict "protocol" "TCP" "port" "http")) }}
+{{- $scrape := dict
+  "from" $np.ingress.monitoring
+  "ports" (list (dict "protocol" "TCP" "port" "metrics")) }}
+{{ include "gophprofile.networkPolicy" (dict
+  "root" .
+  "component" "server"
+  "ingress" (toYaml (list $ingress $scrape))
+  "egress" $appEgress) }}
+---
+{{ include "gophprofile.networkPolicy" (dict
+  "root" .
+  "component" "worker"
+  "ingress" (toYaml (list $scrape))
+  "egress" $appEgress) }}
+{{- end }}

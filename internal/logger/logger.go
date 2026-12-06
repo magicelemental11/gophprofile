@@ -11,14 +11,19 @@ import (
 )
 
 // New returns a JSON logger writing to w at the given level. Every record carries the
-// service name and, when logged with a context holding a span, its trace and span ids.
-func New(w io.Writer, level, service string) (*slog.Logger, error) {
+// service name, the pod name unless it is empty and, when logged with a context holding a span,
+// its trace and span ids.
+func New(w io.Writer, level, service, pod string) (*slog.Logger, error) {
 	var lvl slog.Level
 	if err := lvl.UnmarshalText([]byte(level)); err != nil {
 		return nil, fmt.Errorf("parse log level: %w", err)
 	}
 	h := slog.NewJSONHandler(w, &slog.HandlerOptions{Level: lvl})
-	return slog.New(traceHandler{h}).With("service", service), nil
+	l := slog.New(traceHandler{h}).With("service", service)
+	if pod != "" {
+		l = l.With("pod", pod)
+	}
+	return l, nil
 }
 
 type traceHandler struct{ slog.Handler }

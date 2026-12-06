@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -15,12 +16,18 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
 	"go.opentelemetry.io/otel/trace"
 
+	apidocs "github.com/magicelemental11/gophprofile/api"
 	"github.com/magicelemental11/gophprofile/internal/domain"
+	"github.com/magicelemental11/gophprofile/internal/health"
 )
 
 const (
-	requestTimeout = 30 * time.Second
+	requestTimeout = 90 * time.Second
 	unmatchedRoute = "unmatched"
+	livezPath      = "/livez"
+	readyzPath     = "/readyz"
+	openAPIPath    = "/openapi.yaml"
+	swaggerPath    = "/swagger/"
 )
 
 // RequestObserver records served requests for monitoring.
@@ -34,12 +41,14 @@ type UploadObserver interface {
 	ObserveUpload(ctx context.Context, outcome domain.Outcome, d time.Duration)
 }
 
-// Deps holds what the router needs to serve requests; Metrics and Uploads may be nil.
+// Deps holds what the router needs to serve requests; Metrics, Uploads and Stopping may be nil.
 type Deps struct {
-	Logger   *slog.Logger
-	Metrics  RequestObserver
-	Uploads  UploadObserver
-	Health   map[string]Pinger
+	Logger  *slog.Logger
+	Metrics RequestObserver
+	Uploads UploadObserver
+	Health  map[string]health.Pinger
+	// Stopping makes /readyz report 503 once set, so the pod leaves the load balancer before shutdown.
+	Stopping *atomic.Bool
 	Avatars  AvatarService
 	Web      *Web
 	Security Security
@@ -47,11 +56,15 @@ type Deps struct {
 
 // NewRouter builds the HTTP handler with all routes and middleware.
 func NewRouter(d Deps) http.Handler {
+	return otelhttp.NewHandler(routes(d), "http.server", otelhttp.WithFilter(traced))
+}
+
+func routes(d Deps) *chi.Mux {
 	r := chi.NewRouter()
 	r.Use(
 		middleware.RequestID,
 		traceRequests,
-		middleware.ClientIPFromRemoteAddr,
+		clientIP(d.Security.TrustedProxies),
 		observeRequests(d.Logger, d.Metrics),
 		middleware.Recoverer,
 		middleware.Timeout(requestTimeout),
@@ -60,7 +73,14 @@ func NewRouter(d Deps) http.Handler {
 		corsHandler(d.Security.CORSAllowedOrigins),
 	)
 
-	r.Get("/health", health(d.Logger, d.Health, healthTimeout))
+	r.Get("/health", health.Handler(d.Logger, d.Health, health.Timeout))
+	r.Get(livezPath, health.Live())
+	r.Get(readyzPath, health.Ready(d.Logger, d.Health, health.Timeout, d.Stopping))
+	r.Group(func(r chi.Router) {
+		r.Use(rateLimit(d.Security.RateLimitRPS, time.Second))
+		r.Get(openAPIPath, apidocs.OpenAPI)
+		r.Get(swaggerPath, apidocs.SwaggerUI)
+	})
 
 	uploads := d.Uploads
 	if uploads == nil {
@@ -84,11 +104,15 @@ func NewRouter(d Deps) http.Handler {
 	if d.Web != nil {
 		(&webHandler{api: h, web: d.Web}).mount(r, uploadLimit)
 	}
-	return otelhttp.NewHandler(r, "http.server", otelhttp.WithFilter(traced))
+	return r
 }
 
 func traced(r *http.Request) bool {
-	return r.URL.Path != "/health" && !strings.HasPrefix(r.URL.Path, "/web/static/")
+	return r.URL.Path != "/health" && !quietPath(r.URL.Path) && !strings.HasPrefix(r.URL.Path, "/web/static/")
+}
+
+func quietPath(path string) bool {
+	return path == livezPath || path == readyzPath || path == openAPIPath || path == swaggerPath
 }
 
 func traceRequests(next http.Handler) http.Handler {
@@ -114,31 +138,38 @@ func observeRequests(log *slog.Logger, obs RequestObserver) func(http.Handler) h
 	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if quietPath(r.URL.Path) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 			start := time.Now()
 			obs.RequestStarted()
+			defer func() {
+				duration, route, status := time.Since(start), routePattern(r), ww.Status()
+				if status == 0 {
+					status = http.StatusOK
+				}
+				obs.RequestFinished(r.Context(), r.Method, route, status, duration)
+				level := slog.LevelInfo
+				switch {
+				case status >= http.StatusInternalServerError:
+					level = slog.LevelError
+				case status >= http.StatusBadRequest:
+					level = slog.LevelWarn
+				}
+				log.LogAttrs(r.Context(), level, "request",
+					slog.String("method", r.Method),
+					slog.String("route", route),
+					slog.String("path", r.URL.Path),
+					slog.Int("status", status),
+					slog.Int("bytes", ww.BytesWritten()),
+					slog.Duration("duration", duration),
+					slog.String("request_id", middleware.GetReqID(r.Context())),
+					slog.String("client_ip", middleware.GetClientIP(r.Context())),
+				)
+			}()
 			next.ServeHTTP(ww, r)
-			duration, route, status := time.Since(start), routePattern(r), ww.Status()
-			if status == 0 {
-				status = http.StatusOK
-			}
-			obs.RequestFinished(r.Context(), r.Method, route, status, duration)
-			level := slog.LevelInfo
-			switch {
-			case status >= http.StatusInternalServerError:
-				level = slog.LevelError
-			case status >= http.StatusBadRequest:
-				level = slog.LevelWarn
-			}
-			log.LogAttrs(r.Context(), level, "request",
-				slog.String("method", r.Method),
-				slog.String("route", route),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", status),
-				slog.Int("bytes", ww.BytesWritten()),
-				slog.Duration("duration", duration),
-				slog.String("request_id", middleware.GetReqID(r.Context())),
-			)
 		})
 	}
 }

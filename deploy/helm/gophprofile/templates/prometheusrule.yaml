@@ -1,0 +1,18 @@
+{{- if .Values.metrics.prometheusRule.enabled }}
+{{- $rules := .Files.Get "files/alerts.yml" | fromYaml }}
+{{- if or (hasKey $rules "Error") (not $rules.groups) }}
+{{- fail (printf "files/alerts.yml has no rule groups: %s" ($rules.Error | default "empty")) }}
+{{- end }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "gophprofile.fullname" . }}
+  labels:
+    {{- include "gophprofile.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- toYaml $rules.groups | nindent 4 }}
+{{- end }}

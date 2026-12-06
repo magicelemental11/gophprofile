@@ -1,0 +1,11 @@
+GophProfile {{ include "gophprofile.imageTag" . }} is deployed to namespace {{ .Release.Namespace }}.
+{{- if .Values.ingress.enabled }}
+{{- $scheme := ternary "https" "http" .Values.ingress.tls.enabled }}
+
+Web interface: {{ $scheme }}://{{ .Values.ingress.host }}/
+Health:        curl {{ $scheme }}://{{ .Values.ingress.host }}/health
+Upload:        curl -F file=@avatar.png -H 'X-User-ID: user-1' {{ $scheme }}://{{ .Values.ingress.host }}/api/v1/avatars
+{{- end }}
+
+Pods:          kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }}
+Server logs:   kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=server -f

@@ -49,7 +49,7 @@ func TestPublishConsume(t *testing.T) {
 	got := make(chan Message, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- b.Consume(ctx, QueueProcessing, 2, func(_ context.Context, m Message) error {
+		done <- b.Consumer(QueueProcessing).Run(ctx, 2, func(_ context.Context, m Message) error {
 			got <- m
 			return nil
 		})
@@ -76,6 +76,55 @@ func TestPublishConsume(t *testing.T) {
 	require.NoError(t, <-done)
 }
 
+func TestProcessingPrefetchDoesNotIncreaseHandlerConcurrency(t *testing.T) {
+	b, err := Dial(testURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	entered := make(chan Message, 3)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	consumer := b.Consumer(QueueProcessing)
+	go func() {
+		done <- consumer.Run(ctx, 10, func(ctx context.Context, m Message) error {
+			entered <- m
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+
+	ids := []string{uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	for _, id := range ids {
+		require.NoError(t, b.Publish(ctx, domain.Event{ID: id, RoutingKey: domain.RoutingUploaded, Payload: []byte(`{}`)}))
+	}
+	for _, id := range ids {
+		select {
+		case m := <-entered:
+			require.Equal(t, id, m.ID)
+		case <-time.After(5 * time.Second):
+			t.Fatal("message did not enter the handler")
+		}
+		select {
+		case m := <-entered:
+			t.Fatalf("message %s entered while %s was still active", m.ID, id)
+		case <-time.After(100 * time.Millisecond):
+		}
+		select {
+		case release <- struct{}{}:
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not release its slot")
+		}
+	}
+	cancel()
+	require.NoError(t, <-done)
+}
+
 func TestFailedMessageGoesToDeadLetter(t *testing.T) {
 	b, err := Dial(testURL)
 	require.NoError(t, err)
@@ -84,11 +133,11 @@ func TestFailedMessageGoesToDeadLetter(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		_ = b.Consume(ctx, QueueDeletion, 1, func(context.Context, Message) error { return errors.New("boom") })
+		_ = b.Consumer(QueueDeletion).Run(ctx, 1, func(context.Context, Message) error { return errors.New("boom") })
 	}()
 	dead := make(chan Message, 1)
 	go func() {
-		_ = b.Consume(ctx, QueueDead, 1, func(_ context.Context, m Message) error {
+		_ = b.Consumer(QueueDead).Run(ctx, 1, func(_ context.Context, m Message) error {
 			dead <- m
 			return nil
 		})
@@ -119,7 +168,7 @@ func TestTraceContinuesThroughBroker(t *testing.T) {
 	got := make(chan trace.SpanContext, 1)
 	done := make(chan error, 1)
 	go func() {
-		done <- b.Consume(ctx, QueueDeletion, 1, func(ctx context.Context, _ Message) error {
+		done <- b.Consumer(QueueDeletion).Run(ctx, 1, func(ctx context.Context, _ Message) error {
 			got <- trace.SpanContextFromContext(ctx)
 			return nil
 		})
@@ -147,4 +196,47 @@ func TestTraceContinuesThroughBroker(t *testing.T) {
 	assert.Equal(t, trace.SpanKindConsumer, process.SpanKind())
 	assert.Equal(t, publish.SpanContext().SpanID(), process.Parent().SpanID())
 	assert.Equal(t, domain.RoutingDeleted, telemetrytest.Attrs(process)["messaging.rabbitmq.destination.routing_key"].AsString())
+}
+
+func TestInterruptedMessageIsRequeued(t *testing.T) {
+	b, err := Dial(testURL)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	started := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- b.Consumer(QueueDeletion).Run(ctx, 1, func(ctx context.Context, _ Message) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+	}()
+
+	ev := domain.Event{ID: uuid.NewString(), RoutingKey: domain.RoutingDeleted, Payload: []byte(`{"avatar_id":"a4"}`)}
+	require.NoError(t, b.Publish(context.Background(), ev))
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not delivered")
+	}
+	cancel()
+	require.NoError(t, <-done)
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	got := make(chan Message, 1)
+	go func() {
+		_ = b.Consumer(QueueDeletion).Run(ctx, 1, func(_ context.Context, m Message) error {
+			got <- m
+			return nil
+		})
+	}()
+	select {
+	case m := <-got:
+		assert.Equal(t, ev.ID, m.ID)
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not requeued")
+	}
 }

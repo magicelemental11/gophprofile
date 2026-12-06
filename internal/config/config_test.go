@@ -1,8 +1,10 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,7 +19,7 @@ var requiredArgs = []string{
 }
 
 func TestMain(m *testing.M) {
-	for _, bs := range [][]binding{commonBindings, serverBindings, workerBindings} {
+	for _, bs := range [][]binding{commonBindings, serverBindings, workerBindings, migrateBindings} {
 		for _, b := range bs {
 			_ = os.Unsetenv(b.env)
 		}
@@ -40,6 +42,78 @@ func TestLoadServerDefaults(t *testing.T) {
 	assert.Equal(t, 100, cfg.RateLimitRPS)
 	assert.Equal(t, 10, cfg.UploadRateLimit)
 	assert.InDelta(t, 1.0, cfg.TraceSampleRatio, 0)
+	assert.Equal(t, 5*time.Second, cfg.ShutdownDelay)
+	assert.Equal(t, 125*time.Second, cfg.ShutdownTimeout)
+	assert.True(t, cfg.MigrateOnStart)
+	assert.Empty(t, cfg.TrustedProxies)
+}
+
+func TestLoadMigrateOnStart(t *testing.T) {
+	t.Setenv("MIGRATE_ON_START", "false")
+	srv, err := LoadServer(requiredArgs)
+	require.NoError(t, err)
+	assert.False(t, srv.MigrateOnStart)
+
+	w, err := LoadWorker(append([]string{"-migrate-on-start=true"}, requiredArgs...))
+	require.NoError(t, err)
+	assert.True(t, w.MigrateOnStart)
+}
+
+func TestWorkerPrefetchFitsAMQPQoS(t *testing.T) {
+	t.Setenv("WORKER_PREFETCH", "65536")
+	_, err := LoadWorker(requiredArgs)
+	require.ErrorContains(t, err, "prefetch")
+
+	cfg, err := LoadWorker(append([]string{"-prefetch", "65535"}, requiredArgs...))
+	require.NoError(t, err)
+	require.Equal(t, 65535, cfg.Prefetch)
+}
+
+func TestLoadMigrate(t *testing.T) {
+	cfg, err := LoadMigrate([]string{"-d", "postgres://flag/db"})
+	require.NoError(t, err)
+	assert.Equal(t, Migrate{DatabaseDSN: "postgres://flag/db", LogLevel: "info", Wait: time.Minute, Force: -1}, cfg)
+
+	t.Setenv("DATABASE_DSN", "postgres://env/db")
+	t.Setenv("MIGRATE_WAIT", "90s")
+	t.Setenv("LOG_LEVEL", "debug")
+	cfg, err = LoadMigrate([]string{"-wait", "5s"})
+	require.NoError(t, err)
+	assert.Equal(t, Migrate{DatabaseDSN: "postgres://env/db", LogLevel: "debug", Wait: 5 * time.Second, Force: -1}, cfg)
+}
+
+func TestLoadMigrateForce(t *testing.T) {
+	cfg, err := LoadMigrate([]string{"-d", "dsn", "-force", "3"})
+	require.NoError(t, err)
+	assert.Equal(t, 3, cfg.Force)
+
+	t.Setenv("MIGRATE_FORCE", "3")
+	cfg, err = LoadMigrate([]string{"-d", "dsn"})
+	require.NoError(t, err)
+	assert.Equal(t, -1, cfg.Force, "force is a one-off action and must not come from the environment")
+}
+
+func TestLoadMigrateErrors(t *testing.T) {
+	for name, args := range map[string][]string{
+		"missing dsn":    nil,
+		"zero wait":      {"-d", "dsn", "-wait", "0s"},
+		"negative force": {"-d", "dsn", "-force", "-2"},
+		"unknown flag":   {"-d", "dsn", "-amqp", "u"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadMigrate(args)
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestLoadServerShutdown(t *testing.T) {
+	t.Setenv("SHUTDOWN_DELAY", "0s")
+	t.Setenv("SHUTDOWN_TIMEOUT", "1m")
+	cfg, err := LoadServer(append([]string{"-shutdown-timeout", "20s"}, requiredArgs...))
+	require.NoError(t, err)
+	assert.Zero(t, cfg.ShutdownDelay)
+	assert.Equal(t, 20*time.Second, cfg.ShutdownTimeout)
 }
 
 func TestLoadServerSecurity(t *testing.T) {
@@ -50,6 +124,17 @@ func TestLoadServerSecurity(t *testing.T) {
 	assert.Equal(t, []string{"https://a.example", "https://b.example"}, cfg.CORSAllowedOrigins)
 	assert.Equal(t, 50, cfg.RateLimitRPS)
 	assert.Equal(t, 0, cfg.UploadRateLimit)
+}
+
+func TestLoadServerTrustedProxies(t *testing.T) {
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+	cfg, err := LoadServer(requiredArgs)
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}, cfg.TrustedProxies)
+
+	cfg, err = LoadServer(append([]string{"-trusted-proxies", "10.42.0.0/16, fd00::/8,"}, requiredArgs...))
+	require.NoError(t, err)
+	assert.Equal(t, []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16"), netip.MustParsePrefix("fd00::/8")}, cfg.TrustedProxies)
 }
 
 func TestLoadServerEnv(t *testing.T) {
@@ -94,6 +179,11 @@ func TestLoadServerErrors(t *testing.T) {
 		"ratio above":  {args: append([]string{"-trace-sample-ratio", "1.5"}, requiredArgs...)},
 		"ratio env":    {args: requiredArgs, env: map[string]string{"TRACE_SAMPLE_RATIO": "-0.1"}},
 		"ratio nan":    {args: append([]string{"-trace-sample-ratio", "NaN"}, requiredArgs...)},
+		"neg delay":    {args: append([]string{"-shutdown-delay", "-1s"}, requiredArgs...)},
+		"zero timeout": {args: requiredArgs, env: map[string]string{"SHUTDOWN_TIMEOUT": "0s"}},
+		"bad duration": {args: requiredArgs, env: map[string]string{"SHUTDOWN_DELAY": "5"}},
+		"bad cidr":     {args: append([]string{"-trusted-proxies", "10.0.0.0/33"}, requiredArgs...)},
+		"bare ip":      {args: requiredArgs, env: map[string]string{"TRUSTED_PROXIES": "10.0.0.1"}},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -160,4 +250,15 @@ func TestLoadMetricsAddress(t *testing.T) {
 	w, err = LoadWorker(append([]string{"-metrics-address", ":9300"}, requiredArgs...))
 	require.NoError(t, err)
 	assert.Equal(t, ":9300", w.MetricsAddress)
+}
+
+func TestLoadPodName(t *testing.T) {
+	srv, err := LoadServer(requiredArgs)
+	require.NoError(t, err)
+	assert.Empty(t, srv.PodName)
+
+	t.Setenv("POD_NAME", "gophprofile-worker-5f6d-abcde")
+	w, err := LoadWorker(requiredArgs)
+	require.NoError(t, err)
+	assert.Equal(t, "gophprofile-worker-5f6d-abcde", w.PodName)
 }

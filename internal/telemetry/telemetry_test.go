@@ -115,3 +115,17 @@ func TestSampleRatio(t *testing.T) {
 	assert.True(t, sampled(0, remote("01")), "sampled parent is followed")
 	assert.False(t, sampled(1, remote("00")), "unsampled parent is followed")
 }
+
+func TestResourceFromEnv(t *testing.T) {
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "k8s.pod.name=gophprofile-server-7d9c-x2k4f,service.name=other")
+	exp := keepSpans{tracetest.NewInMemoryExporter()}
+	shutdown := setup(Config{ServiceName: "gophprofile-test", SampleRatio: 1}, exp)
+
+	_, span := otel.Tracer("test").Start(context.Background(), "op")
+	span.End()
+	require.NoError(t, shutdown(context.Background()))
+
+	attrs := exp.GetSpans()[0].Resource.Attributes()
+	assert.Contains(t, attrs, semconv.K8SPodName("gophprofile-server-7d9c-x2k4f"))
+	assert.Contains(t, attrs, semconv.ServiceName("gophprofile-test"))
+}

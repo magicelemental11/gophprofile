@@ -233,9 +233,9 @@ func (s *AvatarService) readVariant(ctx context.Context, v variant) (io.ReadClos
 	}
 	defer body.Close()
 
-	img, err := imaging.Decode(body, v.src)
+	img, err := decodeStoredImage(body, v.src)
 	if err != nil {
-		return nil, fmt.Errorf("decode %s: %w", v.key, err)
+		return nil, fmt.Errorf("read %s: %w", v.key, err)
 	}
 	var buf bytes.Buffer
 	if err := imaging.Encode(&buf, imaging.Thumbnail(img, v.size), v.format); err != nil {

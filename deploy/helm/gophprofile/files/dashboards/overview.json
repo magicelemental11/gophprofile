@@ -67,6 +67,63 @@
   "templating": {
     "list": [
       {
+        "type": "datasource",
+        "name": "datasource",
+        "label": "Data source",
+        "query": "prometheus",
+        "refresh": 1,
+        "regex": "",
+        "current": {}
+      },
+      {
+        "type": "query",
+        "name": "namespace",
+        "label": "Namespace",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(up{job=~\"server|worker\"}, namespace)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "definition": "label_values(up{job=~\"server|worker\"}, namespace)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "sort": 1
+      },
+      {
+        "type": "query",
+        "name": "pod",
+        "label": "Pod",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(up{job=~\"server|worker\",namespace=~\"$namespace\"}, pod)",
+          "refId": "PrometheusVariableQueryEditor-VariableQuery",
+          "qryType": 1
+        },
+        "definition": "label_values(up{job=~\"server|worker\",namespace=~\"$namespace\"}, pod)",
+        "refresh": 2,
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "sort": 1
+      },
+      {
         "type": "interval",
         "name": "interval",
         "label": "Window",
@@ -122,17 +179,17 @@
       "description": "Prometheus scrape status of every target.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "up",
-          "legendFormat": "{{job}}",
+          "expr": "up{job=~\"server|worker|(.+-)?(rabbitmq|minio)(-queues)?|ingress-nginx-controller-metrics\"}",
+          "legendFormat": "{{job}} {{pod}}",
           "range": false,
           "instant": true
         }
@@ -206,16 +263,16 @@
       "description": "",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(rate(http_requests_total{route!=\"/health\"}[$interval]))",
+          "expr": "sum(rate(http_requests_total{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval]))",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -271,16 +328,16 @@
       "description": "HTTPHighErrorRate fires above 5%.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "(sum(rate(http_requests_total{route!=\"/health\",code=~\"5..\"}[$interval])) or vector(0)) / sum(rate(http_requests_total{route!=\"/health\"}[$interval]))",
+          "expr": "(sum(rate(http_requests_total{route!=\"/health\",code=~\"5..\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])) or vector(0)) / sum(rate(http_requests_total{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval]))",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -340,16 +397,16 @@
       "description": "",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\"}[$interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])))",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -413,16 +470,16 @@
       "description": "",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(rate(avatars_uploads_total[$interval])) * 60",
+          "expr": "sum(rate(avatars_uploads_total{namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])) * 60",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -478,16 +535,16 @@
       "description": "HighErrorRate fires above 10% for 5 minutes.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "(sum(rate(avatars_uploads_total{status=\"error\"}[$interval])) or vector(0)) / sum(rate(avatars_uploads_total[$interval]))",
+          "expr": "(sum(rate(avatars_uploads_total{status=\"error\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])) or vector(0)) / sum(rate(avatars_uploads_total{namespace=~\"$namespace\",pod=~\"$pod\"}[$interval]))",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -547,13 +604,13 @@
       "description": "ProcessingBacklog fires above 50 for 5 minutes.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
           "expr": "sum(rabbitmq_detailed_queue_messages{queue=\"avatars.processing\"})",
@@ -615,13 +672,13 @@
       "description": "Any message here needs a look.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
           "expr": "sum(rabbitmq_detailed_queue_messages{queue=\"avatars.dlq\"})",
@@ -683,16 +740,16 @@
       "description": "OutboxBacklog fires above 100 for 5 minutes.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "outbox_pending_events",
+          "expr": "max(outbox_pending_events{namespace=~\"$namespace\"})",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -751,16 +808,16 @@
       "description": "Alerts firing in Prometheus; details in Alertmanager (link above).",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "count(ALERTS{alertstate=\"firing\"}) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\",alertname!~\"Watchdog|InfoInhibitor\"}) or vector(0)",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -819,16 +876,16 @@
       "description": "",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum(avatars_total)",
+          "expr": "sum(max by (processing_status) (avatars_total{namespace=~\"$namespace\"}))",
           "legendFormat": "__auto",
           "range": true,
           "instant": false
@@ -897,16 +954,16 @@
       "description": "",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (class) (label_replace(rate(http_requests_total{route!=\"/health\"}[$interval]), \"class\", \"${1}xx\", \"code\", \"(.)..\"))",
+          "expr": "sum by (class) (label_replace(rate(http_requests_total{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval]), \"class\", \"${1}xx\", \"code\", \"(.)..\"))",
           "legendFormat": "{{class}}",
           "range": true,
           "instant": false
@@ -967,16 +1024,16 @@
       "description": "Exemplar dots open the trace in Jaeger.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\"}[$interval])))",
+          "expr": "histogram_quantile(0.5, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])))",
           "legendFormat": "p50",
           "range": true,
           "instant": false
@@ -984,10 +1041,10 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "B",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\"}[$interval])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])))",
           "legendFormat": "p95",
           "range": true,
           "instant": false,
@@ -996,10 +1053,10 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "C",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\"}[$interval])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])))",
           "legendFormat": "p99",
           "range": true,
           "instant": false
@@ -1060,16 +1117,16 @@
       "description": "Per minute.",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
-          "expr": "sum by (status) (rate(avatars_uploads_total[$interval])) * 60",
+          "expr": "sum by (status) (rate(avatars_uploads_total{namespace=~\"$namespace\",pod=~\"$pod\"}[$interval])) * 60",
           "legendFormat": "{{status}}",
           "range": true,
           "instant": false
@@ -1130,13 +1187,13 @@
       "description": "",
       "datasource": {
         "type": "prometheus",
-        "uid": "prometheus"
+        "uid": "${datasource}"
       },
       "targets": [
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "A",
           "expr": "sum by (queue) (rabbitmq_detailed_queue_messages)",
@@ -1147,10 +1204,10 @@
         {
           "datasource": {
             "type": "prometheus",
-            "uid": "prometheus"
+            "uid": "${datasource}"
           },
           "refId": "B",
-          "expr": "outbox_pending_events",
+          "expr": "max(outbox_pending_events{namespace=~\"$namespace\"})",
           "legendFormat": "outbox",
           "range": true,
           "instant": false
@@ -1207,7 +1264,7 @@
     },
     {
       "type": "row",
-      "title": "Logs",
+      "title": "Pods",
       "collapsed": false,
       "panels": [],
       "gridPos": {
@@ -1215,6 +1272,183 @@
         "w": 24,
         "x": 0,
         "y": 28
+      },
+      "id": 20
+    },
+    {
+      "type": "timeseries",
+      "title": "Requests by pod",
+      "description": "Request rate of each server replica behind the ingress.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "sum by (job, pod) (rate(http_requests_total{route!=\"/health\",namespace=~\"$namespace\",pod=~\"$pod\"}[$interval]))",
+          "legendFormat": "{{job}} {{pod}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "id": 21
+    },
+    {
+      "type": "timeseries",
+      "title": "Replicas and HPA",
+      "description": "Replicas of the server and worker from kube-state-metrics: current, desired by the HPA and its limits. Empty outside Kubernetes.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "A",
+          "expr": "kube_horizontalpodautoscaler_status_current_replicas{namespace=~\"$namespace\",horizontalpodautoscaler=~\".+-(server|worker)\"}",
+          "legendFormat": "{{horizontalpodautoscaler}} current"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "B",
+          "expr": "kube_horizontalpodautoscaler_status_desired_replicas{namespace=~\"$namespace\",horizontalpodautoscaler=~\".+-(server|worker)\"}",
+          "legendFormat": "{{horizontalpodautoscaler}} desired"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "C",
+          "expr": "kube_horizontalpodautoscaler_spec_min_replicas{namespace=~\"$namespace\",horizontalpodautoscaler=~\".+-(server|worker)\"}",
+          "legendFormat": "{{horizontalpodautoscaler}} min"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "refId": "D",
+          "expr": "kube_horizontalpodautoscaler_spec_max_replicas{namespace=~\"$namespace\",horizontalpodautoscaler=~\".+-(server|worker)\"}",
+          "legendFormat": "{{horizontalpodautoscaler}} max"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisSoftMin": 0,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "id": 22
+    },
+    {
+      "type": "row",
+      "title": "Logs",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 37
       },
       "id": 18
     },
@@ -1258,7 +1492,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 29
+        "y": 38
       },
       "id": 19
     }

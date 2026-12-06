@@ -5,8 +5,11 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math"
+	"net/netip"
 	"os"
 	"strings"
+	"time"
 )
 
 // S3 holds the object storage settings.
@@ -30,6 +33,10 @@ type Common struct {
 	TraceSampleRatio float64
 	// MetricsAddress is where Prometheus metrics are served at /metrics.
 	MetricsAddress string
+	// MigrateOnStart applies migrations at startup; otherwise the schema version is only checked.
+	MigrateOnStart bool
+	// PodName is added to every log record to tell replicas apart.
+	PodName string
 }
 
 // Server holds the HTTP server settings.
@@ -44,6 +51,22 @@ type Server struct {
 	RateLimitRPS int
 	// UploadRateLimit limits uploads per minute from one IP; zero disables the limit.
 	UploadRateLimit int
+	// TrustedProxies are the networks whose X-Forwarded-For is believed; empty trusts no one.
+	TrustedProxies []netip.Prefix
+	// ShutdownDelay is how long the server keeps serving after a stop signal while readiness fails.
+	ShutdownDelay time.Duration
+	// ShutdownTimeout bounds draining and caps HTTP I/O timeouts.
+	ShutdownTimeout time.Duration
+}
+
+// Migrate holds the settings of the migration command.
+type Migrate struct {
+	DatabaseDSN string
+	LogLevel    string
+	// Wait is how long to keep retrying while the database is not reachable yet.
+	Wait time.Duration
+	// Force sets the schema version and clears the dirty flag instead of migrating; -1 disables it.
+	Force int
 }
 
 // Worker holds the background worker settings.
@@ -62,11 +85,13 @@ var commonBindings = []binding{
 	{"otlp-endpoint", "OTEL_EXPORTER_OTLP_ENDPOINT"},
 	{"trace-sample-ratio", "TRACE_SAMPLE_RATIO"},
 	{"metrics-address", "METRICS_ADDRESS"},
+	{"migrate-on-start", "MIGRATE_ON_START"},
 	{"s3-endpoint", "S3_ENDPOINT"},
 	{"s3-access-key", "S3_ACCESS_KEY"},
 	{"s3-secret-key", "S3_SECRET_KEY"},
 	{"s3-bucket", "S3_BUCKET"},
 	{"s3-use-ssl", "S3_USE_SSL"},
+	{"pod-name", "POD_NAME"},
 }
 
 var serverBindings = []binding{
@@ -76,11 +101,20 @@ var serverBindings = []binding{
 	{"cors-allowed-origins", "CORS_ALLOWED_ORIGINS"},
 	{"rate-limit-rps", "RATE_LIMIT_RPS"},
 	{"upload-rate-limit", "UPLOAD_RATE_LIMIT"},
+	{"trusted-proxies", "TRUSTED_PROXIES"},
+	{"shutdown-delay", "SHUTDOWN_DELAY"},
+	{"shutdown-timeout", "SHUTDOWN_TIMEOUT"},
 }
 
 var workerBindings = []binding{
 	{"prefetch", "WORKER_PREFETCH"},
 	{"max-retries", "WORKER_MAX_RETRIES"},
+}
+
+var migrateBindings = []binding{
+	{"d", "DATABASE_DSN"},
+	{"log-level", "LOG_LEVEL"},
+	{"wait", "MIGRATE_WAIT"},
 }
 
 // LoadServer parses args into a Server config. Precedence: flag, environment variable, default.
@@ -97,6 +131,13 @@ func LoadServer(args []string) (Server, error) {
 	})
 	fs.IntVar(&cfg.RateLimitRPS, "rate-limit-rps", 100, "API requests per second from one IP, 0 disables (env RATE_LIMIT_RPS)")
 	fs.IntVar(&cfg.UploadRateLimit, "upload-rate-limit", 10, "uploads per minute from one IP, 0 disables (env UPLOAD_RATE_LIMIT)")
+	fs.Func("trusted-proxies", "comma-separated CIDRs of proxies whose X-Forwarded-For is trusted, empty trusts none (env TRUSTED_PROXIES)", func(v string) error {
+		prefixes, err := parsePrefixes(splitList(v))
+		cfg.TrustedProxies = prefixes
+		return err
+	})
+	fs.DurationVar(&cfg.ShutdownDelay, "shutdown-delay", 5*time.Second, "time to keep serving after a stop signal with readiness failing (env SHUTDOWN_DELAY)")
+	fs.DurationVar(&cfg.ShutdownTimeout, "shutdown-timeout", 125*time.Second, "time to drain requests in flight on shutdown (env SHUTDOWN_TIMEOUT)")
 	if err := parse(fs, args, append(serverBindings, commonBindings...)); err != nil {
 		return Server{}, err
 	}
@@ -109,6 +150,9 @@ func LoadServer(args []string) (Server, error) {
 	if cfg.RateLimitRPS < 0 || cfg.UploadRateLimit < 0 {
 		return Server{}, errors.New("rate limits must not be negative")
 	}
+	if cfg.ShutdownDelay < 0 || cfg.ShutdownTimeout <= 0 {
+		return Server{}, errors.New("shutdown delay must not be negative and shutdown timeout must be positive")
+	}
 	return cfg, nil
 }
 
@@ -117,7 +161,7 @@ func LoadWorker(args []string) (Worker, error) {
 	var cfg Worker
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	registerCommon(fs, &cfg.Common, ":9092")
-	fs.IntVar(&cfg.Prefetch, "prefetch", 10, "messages taken from the broker at once (env WORKER_PREFETCH)")
+	fs.IntVar(&cfg.Prefetch, "prefetch", 10, "unacknowledged deliveries allowed per AMQP subscription (env WORKER_PREFETCH)")
 	fs.IntVar(&cfg.MaxRetries, "max-retries", 5, "processing attempts per message (env WORKER_MAX_RETRIES)")
 	if err := parse(fs, args, append(workerBindings, commonBindings...)); err != nil {
 		return Worker{}, err
@@ -125,8 +169,34 @@ func LoadWorker(args []string) (Worker, error) {
 	if err := cfg.validate(); err != nil {
 		return Worker{}, err
 	}
-	if cfg.Prefetch <= 0 || cfg.MaxRetries <= 0 {
-		return Worker{}, errors.New("prefetch and max retries must be positive")
+	if cfg.Prefetch <= 0 || cfg.Prefetch > math.MaxUint16 {
+		return Worker{}, fmt.Errorf("prefetch must be between 1 and %d", math.MaxUint16)
+	}
+	if cfg.MaxRetries <= 0 {
+		return Worker{}, errors.New("max retries must be positive")
+	}
+	return cfg, nil
+}
+
+// LoadMigrate parses args into a Migrate config. Precedence: flag, environment variable, default.
+func LoadMigrate(args []string) (Migrate, error) {
+	var cfg Migrate
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.StringVar(&cfg.DatabaseDSN, "d", "", "PostgreSQL DSN, required (env DATABASE_DSN)")
+	fs.StringVar(&cfg.LogLevel, "log-level", "info", "log level (env LOG_LEVEL)")
+	fs.DurationVar(&cfg.Wait, "wait", time.Minute, "how long to wait for the database to accept connections (env MIGRATE_WAIT)")
+	fs.IntVar(&cfg.Force, "force", -1, "set the schema version and clear the dirty flag after a failed migration, then exit; flag only")
+	if err := parse(fs, args, migrateBindings); err != nil {
+		return Migrate{}, err
+	}
+	if cfg.Force < -1 {
+		return Migrate{}, errors.New("force must be a schema version")
+	}
+	if cfg.DatabaseDSN == "" {
+		return Migrate{}, errors.New("database DSN is required (-d or DATABASE_DSN)")
+	}
+	if cfg.Wait <= 0 {
+		return Migrate{}, errors.New("wait must be positive")
 	}
 	return cfg, nil
 }
@@ -141,6 +211,18 @@ func splitList(v string) []string {
 	return out
 }
 
+func parsePrefixes(cidrs []string) ([]netip.Prefix, error) {
+	out := make([]netip.Prefix, 0, len(cidrs))
+	for _, c := range cidrs {
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
+}
+
 func registerCommon(fs *flag.FlagSet, c *Common, metricsAddress string) {
 	fs.StringVar(&c.DatabaseDSN, "d", "", "PostgreSQL DSN, required (env DATABASE_DSN)")
 	fs.StringVar(&c.AMQPURL, "amqp", "", "RabbitMQ URL, required (env AMQP_URL)")
@@ -148,11 +230,13 @@ func registerCommon(fs *flag.FlagSet, c *Common, metricsAddress string) {
 	fs.StringVar(&c.OTLPEndpoint, "otlp-endpoint", "", "OTLP/gRPC URL for traces, e.g. http://jaeger:4317; empty disables tracing (env OTEL_EXPORTER_OTLP_ENDPOINT)")
 	fs.Float64Var(&c.TraceSampleRatio, "trace-sample-ratio", 1, "share of new traces recorded, from 0 to 1 (env TRACE_SAMPLE_RATIO)")
 	fs.StringVar(&c.MetricsAddress, "metrics-address", metricsAddress, "listen address of the Prometheus /metrics endpoint (env METRICS_ADDRESS)")
+	fs.BoolVar(&c.MigrateOnStart, "migrate-on-start", true, "apply migrations at startup; false only checks the schema version (env MIGRATE_ON_START)")
 	fs.StringVar(&c.S3.Endpoint, "s3-endpoint", "", "S3 endpoint host:port, required (env S3_ENDPOINT)")
 	fs.StringVar(&c.S3.AccessKey, "s3-access-key", "", "S3 access key, required (env S3_ACCESS_KEY)")
 	fs.StringVar(&c.S3.SecretKey, "s3-secret-key", "", "S3 secret key, required (env S3_SECRET_KEY)")
 	fs.StringVar(&c.S3.Bucket, "s3-bucket", "avatars", "S3 bucket (env S3_BUCKET)")
 	fs.BoolVar(&c.S3.UseSSL, "s3-use-ssl", false, "use HTTPS for S3 (env S3_USE_SSL)")
+	fs.StringVar(&c.PodName, "pod-name", "", "pod name added to log records (env POD_NAME)")
 }
 
 func parse(fs *flag.FlagSet, args []string, bindings []binding) error {

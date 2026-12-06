@@ -151,10 +151,13 @@ func (p *Processor) thumbnails(ctx context.Context, a domain.Avatar, ops []domai
 	if err != nil {
 		return nil, fmt.Errorf("download original: %w", err)
 	}
-	img, err := imaging.Decode(body, format)
+	img, err := decodeStoredImage(body, format)
 	_ = body.Close()
-	if err != nil {
+	if errors.Is(err, domain.ErrInvalidFormat) {
 		return nil, fmt.Errorf("%w: %w", ErrPermanent, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("download original: %w", err)
 	}
 
 	keys := make(map[domain.Size]string, len(a.ThumbnailKeys)+len(ops))
@@ -162,6 +165,9 @@ func (p *Processor) thumbnails(ctx context.Context, a domain.Avatar, ops []domai
 		keys[s] = k
 	}
 	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var buf bytes.Buffer
 		if err := imaging.Encode(&buf, imaging.Thumbnail(img, op.Size), domain.FormatJPEG); err != nil {
 			return nil, fmt.Errorf("%w: encode thumbnail: %w", ErrPermanent, err)

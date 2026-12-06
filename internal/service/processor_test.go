@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"testing"
+	"testing/iotest"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
@@ -123,6 +124,35 @@ func TestProcessTransientErrors(t *testing.T) {
 	assert.ErrorIs(t, p.Process(context.Background(), uuid.NewString(), processEvent(a.ID)), errBoom)
 
 	require.NoError(t, p.Process(context.Background(), uuid.NewString(), processEvent(a.ID)), "retry succeeds")
+}
+
+type readFailingStore struct {
+	*fakeStore
+	prefix []byte
+}
+
+func (s readFailingStore) Get(context.Context, string) (io.ReadCloser, error) {
+	return io.NopCloser(io.MultiReader(bytes.NewReader(s.prefix), iotest.ErrReader(errBoom))), nil
+}
+
+func TestProcessRetriesFailedBodyRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix []byte
+	}{
+		{name: "first read"},
+		{name: "after valid image", prefix: pngBytes(t, 5, 5)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv()
+			a := e.upload(t, "u")
+			p := NewProcessor(e.repo, readFailingStore{e.store, tc.prefix}, slog.New(slog.DiscardHandler))
+
+			err := p.Process(context.Background(), uuid.NewString(), processEvent(a.ID))
+			require.ErrorIs(t, err, errBoom)
+			assert.NotErrorIs(t, err, ErrPermanent)
+		})
+	}
 }
 
 func TestProcessDeletedMeanwhileRemovesThumbnails(t *testing.T) {

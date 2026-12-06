@@ -1,0 +1,79 @@
+# Production: managed PostgreSQL, RabbitMQ and S3 outside the cluster, image from GHCR.
+image:
+  repository: ghcr.io/magicelemental11/gophprofile
+  tag: ""
+
+config:
+  S3_ENDPOINT: s3.example.com
+  S3_USE_SSL: "true"
+  LOG_LEVEL: info
+  CORS_ALLOWED_ORIGINS: https://avatars.example.com
+  # Placeholder: set to the pod CIDR of the cluster, where the ingress controller runs.
+  TRUSTED_PROXIES: 10.0.0.0/8
+  OTEL_EXPORTER_OTLP_ENDPOINT: otel-collector.observability.svc:4317
+  TRACE_SAMPLE_RATIO: "0.1"
+
+# Created outside the chart (sealed-secrets, External Secrets) with DATABASE_DSN, AMQP_URL, S3_ACCESS_KEY, S3_SECRET_KEY.
+secret:
+  existingSecret: gophprofile-credentials
+
+# Placeholder CIDRs: managed PostgreSQL and RabbitMQ in a private subnet, S3 on the public internet.
+networkPolicy:
+  egress:
+    postgres:
+      to:
+        - ipBlock: {cidr: 10.20.0.0/24}
+    rabbitmq:
+      ports:
+        - {protocol: TCP, port: 5671}
+      to:
+        - ipBlock: {cidr: 10.20.1.0/24}
+    s3:
+      ports:
+        - {protocol: TCP, port: 443}
+      to:
+        - ipBlock: {cidr: 192.0.2.10/32}
+    otlp:
+      enabled: true
+      to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: otel-collector
+
+server:
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 10
+  pdb:
+    minAvailable: 1
+  topologySpreadConstraints:
+    - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+    - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway}
+
+worker:
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 6
+  pdb:
+    minAvailable: 1
+  topologySpreadConstraints:
+    - {maxSkew: 1, topologyKey: kubernetes.io/hostname, whenUnsatisfiable: ScheduleAnyway}
+    - {maxSkew: 1, topologyKey: topology.kubernetes.io/zone, whenUnsatisfiable: ScheduleAnyway}
+
+ingress:
+  host: avatars.example.com
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+  tls:
+    enabled: true
+
+metrics:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+  dashboards:
+    enabled: true

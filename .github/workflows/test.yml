@@ -38,6 +38,18 @@ jobs:
       - name: Alert rules
         run: make test-alerts
 
+  helm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.2
+      - name: Lint and validate charts
+        run: make helm-check
+      - name: Scan rendered manifests
+        run: make helm-scan
+
   compose:
     runs-on: ubuntu-latest
     steps:

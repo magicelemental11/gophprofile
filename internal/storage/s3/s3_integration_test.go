@@ -39,11 +39,11 @@ func TestMain(m *testing.M) {
 
 func TestPutGetDelete(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(ctx, testCfg)
+	s, err := New(ctx, testCfg, nil)
 	require.NoError(t, err)
 	require.NoError(t, s.Ping(ctx))
 
-	_, err = New(ctx, testCfg)
+	_, err = New(ctx, testCfg, nil)
 	require.NoError(t, err, "existing bucket is reused")
 
 	data := []byte("image bytes")
@@ -65,7 +65,7 @@ func TestPutGetDelete(t *testing.T) {
 
 func TestPingMissingBucket(t *testing.T) {
 	ctx := context.Background()
-	s, err := New(ctx, testCfg)
+	s, err := New(ctx, testCfg, nil)
 	require.NoError(t, err)
 	s.bucket = "nope"
 	assert.Error(t, s.Ping(ctx))

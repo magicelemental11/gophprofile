@@ -5,7 +5,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -13,6 +15,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/magicelemental11/gophprofile/internal/domain"
+	"github.com/magicelemental11/gophprofile/internal/service"
 	"github.com/magicelemental11/gophprofile/internal/telemetry/telemetrytest"
 )
 
@@ -55,6 +58,46 @@ func TestOutbox(t *testing.T) {
 	assert.Equal(t, domain.RoutingDeleted, got[0].RoutingKey)
 
 	assert.Empty(t, collect(t, r, 10))
+}
+
+type pendingPublisher struct{ started chan struct{} }
+
+func (p pendingPublisher) Publish(ctx context.Context, _ domain.Event) error {
+	close(p.started)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func TestOutboxKeepsPublishInterruptedByShutdown(t *testing.T) {
+	r := newTestRepo(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	a, err := r.Create(ctx, newAvatar("u"))
+	require.NoError(t, err)
+	ev := testEvent()
+	require.NoError(t, r.MarkUploaded(ctx, a.ID, "e", ev))
+
+	pub := pendingPublisher{started: make(chan struct{})}
+	relayDone := make(chan struct{})
+	go func() {
+		service.NewRelay(r, pub, nil, slog.New(slog.DiscardHandler), time.Hour).Run(ctx)
+		close(relayDone)
+	}()
+	select {
+	case <-pub.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not start publishing")
+	}
+	cancel()
+	select {
+	case <-relayDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay did not stop")
+	}
+
+	got := collect(t, r, 1)
+	require.Len(t, got, 1)
+	require.Equal(t, ev.ID, got[0].ID)
 }
 
 func TestOutboxSkipsLockedEvents(t *testing.T) {

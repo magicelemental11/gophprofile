@@ -1,0 +1,33 @@
+# Docker Desktop Kubernetes (kind) with the gophprofile-deps release.
+config:
+  S3_ENDPOINT: gophprofile-deps-minio.gophprofile-deps.svc:9000
+  LOG_LEVEL: debug
+  CORS_ALLOWED_ORIGINS: http://gophprofile.localhost
+  TRUSTED_PROXIES: 10.244.0.0/16
+
+secret:
+  fromDeps:
+    enabled: true
+
+server:
+  autoscaling:
+    minReplicas: 2
+    maxReplicas: 4
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 1Gi}
+
+worker:
+  autoscaling:
+    maxReplicas: 2
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: "1", memory: 1Gi}
+
+metrics:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true
+  dashboards:
+    enabled: true

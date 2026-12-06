@@ -5,10 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -28,7 +29,10 @@ const (
 	QueueDead       = "avatars.dlq"
 )
 
-const confirmTimeout = 5 * time.Second
+const (
+	confirmTimeout = 5 * time.Second
+	drainTimeout   = 15 * time.Second
+)
 
 // Message is a delivered event; ID is the message id set by Publish and used for deduplication.
 type Message struct {
@@ -37,36 +41,69 @@ type Message struct {
 	Body       []byte
 }
 
-// Handler processes one message; an error sends it to the dead-letter queue.
+// Handler processes one message; an error sends it to the dead-letter queue, except an error
+// wrapping the ended context's error, which puts the message back to the queue.
 type Handler func(ctx context.Context, m Message) error
 
 // Broker holds one connection and a confirming publishing channel.
 type Broker struct {
-	conn *amqp.Connection
-	mu   sync.Mutex
-	pub  *amqp.Channel
+	conn   *amqp.Connection
+	socket net.Conn
+	mu     sync.Mutex
+	pub    *amqp.Channel
 }
 
 // Dial connects to RabbitMQ and declares the topology.
-func Dial(url string) (*Broker, error) {
-	conn, err := amqp.Dial(url)
+func Dial(addr string) (*Broker, error) {
+	return dial(context.Background(), addr)
+}
+
+func dial(ctx context.Context, addr string) (*Broker, error) {
+	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
+	defer cancel()
+	var cleanup func()
+	var socket net.Conn
+	ready := false
+	defer func() {
+		if cleanup != nil {
+			cleanup()
+		}
+	}()
+	conn, err := amqp.DialConfig(addr, amqp.Config{Dial: func(network, endpoint string) (net.Conn, error) {
+		var d net.Dialer
+		conn, err := d.DialContext(ctx, network, endpoint)
+		if err != nil {
+			return nil, err
+		}
+		socket = conn
+		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+		cleanup = func() {
+			stop()
+			if !ready {
+				_ = socket.Close()
+			}
+		}
+		return socket, nil
+	}})
 	if err != nil {
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			return nil, fmt.Errorf("connect: invalid URL: %w", urlErr.Err)
+		}
 		return nil, fmt.Errorf("connect: %w", err)
 	}
 	ch, err := conn.Channel()
 	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("open channel: %w", err)
 	}
 	if err := declareTopology(ch); err != nil {
-		_ = conn.Close()
 		return nil, err
 	}
 	if err := ch.Confirm(false); err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("enable confirms: %w", err)
 	}
-	return &Broker{conn: conn, pub: ch}, nil
+	ready = true
+	return &Broker{conn: conn, socket: socket, pub: ch}, nil
 }
 
 func declareTopology(ch *amqp.Channel) error {
@@ -102,7 +139,11 @@ func declareTopology(ch *amqp.Channel) error {
 
 // Close closes the connection together with all channels and consumers on it.
 func (b *Broker) Close() error {
-	return b.conn.Close()
+	return b.conn.CloseDeadline(time.Now().Add(confirmTimeout))
+}
+
+func (b *Broker) abort() {
+	_ = b.socket.Close()
 }
 
 // Ping reports whether the connection is alive.
@@ -145,14 +186,12 @@ func (b *Broker) publish(ctx context.Context, ev domain.Event) error {
 		Body:         ev.Payload,
 	}
 
-	b.mu.Lock()
-	dc, err := b.pub.PublishWithDeferredConfirmWithContext(ctx, Exchange, routingKey, false, false, msg)
-	b.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
+	defer cancel()
+	dc, err := b.send(ctx, routingKey, msg)
 	if err != nil {
 		return fmt.Errorf("publish %s: %w", routingKey, err)
 	}
-	ctx, cancel := context.WithTimeout(ctx, confirmTimeout)
-	defer cancel()
 	acked, err := dc.WaitContext(ctx)
 	if err != nil {
 		return fmt.Errorf("confirm %s: %w", routingKey, err)
@@ -163,46 +202,23 @@ func (b *Broker) publish(ctx context.Context, ev domain.Event) error {
 	return nil
 }
 
-// Consume handles messages from queue with up to prefetch concurrent handlers until ctx is done.
-// Handled messages are acked, failed ones are rejected to the dead-letter queue. Messages in
-// flight when ctx is canceled are finished before Consume returns. Each message is handled in a
-// span continuing the trace from its headers.
-func (b *Broker) Consume(ctx context.Context, queue string, prefetch int, h Handler) error {
-	ch, err := b.conn.Channel()
-	if err != nil {
-		return fmt.Errorf("open channel: %w", err)
+func (b *Broker) send(ctx context.Context, key string, msg amqp.Publishing) (*amqp.DeferredConfirmation, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	defer func() { _ = ch.Close() }()
-	if err := ch.Qos(prefetch, 0, false); err != nil {
-		return fmt.Errorf("set qos: %w", err)
+	closed := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		b.abort()
+		close(closed)
+	})
+	dc, err := b.pub.PublishWithDeferredConfirmWithContext(ctx, Exchange, key, false, false, msg)
+	if !stop() {
+		<-closed
+		return nil, ctx.Err()
 	}
-	tag := queue + "-" + uuid.NewString()
-	deliveries, err := ch.Consume(queue, tag, false, false, false, false, nil)
-	if err != nil {
-		return fmt.Errorf("consume %s: %w", queue, err)
-	}
-
-	go func() {
-		<-ctx.Done()
-		_ = ch.Cancel(tag, false)
-	}()
-
-	handlerCtx := context.WithoutCancel(ctx)
-	var wg sync.WaitGroup
-	for range prefetch {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for d := range deliveries {
-				handle(handlerCtx, queue, d, h)
-			}
-		}()
-	}
-	wg.Wait()
-	if ctx.Err() == nil {
-		return fmt.Errorf("consume %s: delivery channel closed", queue)
-	}
-	return nil
+	return dc, err
 }
 
 func handle(ctx context.Context, queue string, d amqp.Delivery, h Handler) {
@@ -214,11 +230,15 @@ func handle(ctx context.Context, queue string, d amqp.Delivery, h Handler) {
 			semconv.MessagingOperationTypeProcess,
 		)...))
 	err := h(ctx, Message{ID: d.MessageId, RoutingKey: d.RoutingKey, Body: d.Body})
-	if err != nil {
+	switch {
+	case err == nil:
+		_ = d.Ack(false)
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		span.SetAttributes(attribute.Bool("messaging.rabbitmq.requeued", true))
+		_ = d.Nack(false, true)
+	default:
 		span.SetAttributes(attribute.Bool("messaging.rabbitmq.dead_lettered", true))
 		_ = d.Nack(false, false)
-	} else {
-		_ = d.Ack(false)
 	}
 	telemetry.End(span, err, nil)
 }

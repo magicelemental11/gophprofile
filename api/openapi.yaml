@@ -1,0 +1,400 @@
+openapi: 3.1.0
+info:
+  title: GophProfile API
+  version: 1.0.0
+  description: |
+    Upload, retrieve and delete avatars. The browser pages at `/` and `/web/*`,
+    and the static documentation at `/swagger/` and `/openapi.yaml`, are not API operations.
+    GET routes also handle HEAD with no response body. For images, HEAD does not read the file.
+servers:
+  - url: /
+paths:
+  /api/v1/avatars:
+    post:
+      operationId: uploadAvatar
+      summary: Upload an avatar
+      description: The original is available immediately; thumbnails are generated asynchronously.
+      parameters:
+        - $ref: '#/components/parameters/UserHeader'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: JPEG, PNG or WebP (detected from bytes). The default file limit is 10 MiB.
+      responses:
+        '201':
+          description: Avatar created.
+          headers:
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
+            Location:
+              description: Relative URL of the new avatar.
+              schema: {type: string, format: uri-reference}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Upload'}
+        '400':
+          description: Missing or invalid user ID, invalid multipart form, or invalid image. Unsupported image formats return 400, not 415.
+          headers: &trace {X-Trace-ID: {$ref: '#/components/headers/TraceID'}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              examples:
+                missingUser: {value: {error: Missing X-User-ID header}}
+                invalidUser: {value: {error: Invalid user id}}
+                invalidForm: {value: {error: Invalid multipart form}}
+                missingFile: {value: {error: Missing file field}}
+                incomplete: {value: {error: Incomplete upload}}
+                invalidImage: {$ref: '#/components/examples/InvalidImage'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '413':
+          description: File or multipart body exceeds the application's size limit. An ingress can reject oversized requests before they reach the application, with its own response body.
+          headers: *trace
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Error'
+                  - required: [max_size]
+              example: {error: File too large, max_size: 10485760}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+  /api/v1/avatars/{id}:
+    parameters:
+      - $ref: '#/components/parameters/AvatarID'
+    get:
+      operationId: getAvatarImage
+      summary: Get an avatar image by ID
+      parameters: &variant
+        - $ref: '#/components/parameters/Size'
+        - $ref: '#/components/parameters/Format'
+        - $ref: '#/components/parameters/IfNoneMatch'
+      responses:
+        '200':
+          description: 'Avatar image, with Cache-Control: public, max-age=86400.'
+          headers: &imageHeaders
+            X-Trace-ID: {$ref: '#/components/headers/TraceID'}
+            ETag: {$ref: '#/components/headers/ETag'}
+            Cache-Control: {$ref: '#/components/headers/CacheControl'}
+            Content-Disposition:
+              schema: {type: string, const: inline}
+          content: &imageContent
+            image/jpeg: {}
+            image/png: {}
+            image/webp: {}
+        '304': {$ref: '#/components/responses/NotModified'}
+        '400': {$ref: '#/components/responses/BadVariant'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      operationId: deleteAvatar
+      summary: Delete an avatar by ID
+      description: Only the owner can delete the avatar. Its files are removed asynchronously.
+      parameters:
+        - $ref: '#/components/parameters/UserHeader'
+      responses: &deleteResponses
+        '204':
+          description: Avatar deleted; no response body.
+          headers: *trace
+        '400': {$ref: '#/components/responses/BadUser'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/avatars/{id}/metadata:
+    parameters:
+      - $ref: '#/components/parameters/AvatarID'
+    get:
+      operationId: getAvatarMetadata
+      summary: Get avatar metadata
+      responses:
+        '200':
+          description: Avatar metadata, including thumbnails that are ready.
+          headers: *trace
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Metadata'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/v1/users/{user_id}/avatar:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    get:
+      operationId: getCurrentAvatar
+      summary: Get the user's latest uploaded avatar
+      parameters: *variant
+      responses:
+        '200':
+          description: 'Avatar image with Cache-Control: no-cache. If the user has no avatar, returns a PNG placeholder without an ETag.'
+          headers: *imageHeaders
+          content: *imageContent
+        '304': {$ref: '#/components/responses/NotModified'}
+        '400':
+          description: Invalid user ID or image parameter, or an image that could not be decoded.
+          headers: *trace
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              examples:
+                invalidUser: {value: {error: Invalid user id}}
+                invalidVariant: {$ref: '#/components/examples/InvalidVariant'}
+                invalidImage: {$ref: '#/components/examples/InvalidImage'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/Unavailable'}
+    delete:
+      operationId: deleteCurrentAvatar
+      summary: Delete the user's latest uploaded avatar
+      description: X-User-ID must match the user in the path. Files are removed asynchronously.
+      parameters:
+        - $ref: '#/components/parameters/UserHeader'
+      responses: *deleteResponses
+  /api/v1/users/{user_id}/avatars:
+    parameters:
+      - $ref: '#/components/parameters/UserID'
+    get:
+      operationId: listAvatars
+      summary: List the user's uploaded avatars, newest first
+      responses:
+        '200':
+          description: Uploaded avatars, or an empty array if there are none.
+          headers: *trace
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Metadata'}
+        '400': {$ref: '#/components/responses/BadUserPath'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /health:
+    get:
+      operationId: checkHealth
+      summary: Check PostgreSQL, RabbitMQ and object storage
+      responses:
+        '200': {$ref: '#/components/responses/Healthy'}
+        '503':
+          description: One or more dependencies are unavailable.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              example: &degraded {status: degraded, components: {database: ok, broker: ok, storage: error}}
+  /livez:
+    get:
+      operationId: checkLiveness
+      summary: Check whether the process is alive, without checking dependencies
+      responses:
+        '200':
+          description: Process is alive.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              example: {status: ok}
+  /readyz:
+    get:
+      operationId: checkReadiness
+      summary: Check whether the server can accept traffic
+      responses:
+        '200': {$ref: '#/components/responses/Healthy'}
+        '503':
+          description: A dependency is unavailable, or the server is shutting down.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Health'}
+              examples:
+                degraded: {value: *degraded}
+                stopping: {value: {status: stopping}}
+components:
+  examples:
+    InvalidImage:
+      value: {error: Invalid file format, details: 'Supported formats: jpeg, png, webp'}
+    InvalidVariant:
+      value: {error: Invalid parameter, details: 'invalid parameter: size "large", supported: 100x100, 300x300, original'}
+  parameters:
+    AvatarID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    UserID:
+      name: user_id
+      in: path
+      required: true
+      schema: {$ref: '#/components/schemas/UserID'}
+    UserHeader:
+      name: X-User-ID
+      in: header
+      required: true
+      description: User identifier; leading and trailing whitespace is trimmed.
+      schema: {$ref: '#/components/schemas/UserID'}
+      example: gopher@example.com
+    Size:
+      name: size
+      in: query
+      description: Omit or leave empty for the original dimensions.
+      schema: {type: string, enum: ['', original, 100x100, 300x300], default: original}
+    Format:
+      name: format
+      in: query
+      description: Omit or leave empty to keep the original encoding for the original size, or use JPEG for thumbnails.
+      schema: {type: string, enum: ['', jpeg, jpg, png, webp]}
+    IfNoneMatch:
+      name: If-None-Match
+      in: header
+      description: An ETag, a comma-separated list of ETags, or `*`; a match returns 304.
+      schema: {type: string}
+  headers:
+    TraceID:
+      description: Trace identifier when the request has a valid tracing context.
+      schema: {type: string, pattern: '^[0-9a-f]{32}$'}
+    RetryAfter:
+      description: Seconds to wait before retrying.
+      schema: {type: integer, minimum: 1}
+    ETag:
+      description: Entity tag of the image variant, if one is available.
+      schema: {type: string}
+    CacheControl:
+      description: Cache policy for the requested image.
+      schema: {type: string, enum: ['public, max-age=86400', no-cache]}
+  responses:
+    BadVariant:
+      description: Invalid size, format or image request parameter, or an image that could not be decoded.
+      headers: *trace
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          examples:
+            invalidVariant: {$ref: '#/components/examples/InvalidVariant'}
+            invalidImage: {$ref: '#/components/examples/InvalidImage'}
+    BadUser:
+      description: Missing or invalid X-User-ID, or invalid user ID in the path.
+      headers: *trace
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          examples:
+            missingUser: {value: {error: Missing X-User-ID header}}
+            invalidUser: {value: {error: Invalid user id}}
+    BadUserPath:
+      description: Invalid user ID in the path.
+      headers: *trace
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: Invalid user id}
+    Forbidden:
+      description: Only the owner may delete the avatar.
+      headers: *trace
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: Forbidden, details: You can only delete your own avatars}
+    NotFound:
+      description: The avatar record or its stored image was not found.
+      headers: *trace
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: Avatar not found}
+    RateLimited:
+      description: Per-client API rate limit or upload rate limit exceeded.
+      headers: &retryHeaders
+        X-Trace-ID: {$ref: '#/components/headers/TraceID'}
+        Retry-After: {$ref: '#/components/headers/RetryAfter'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: Too many requests}
+    InternalError:
+      description: Unexpected service error.
+      headers: *trace
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: Internal server error}
+    Unavailable:
+      description: Object storage is temporarily unavailable. Retry-After is sent when a retry delay is known.
+      headers: *retryHeaders
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {error: Service temporarily unavailable}
+    NotModified:
+      description: If-None-Match matched the image; no response body.
+      headers:
+        X-Trace-ID: {$ref: '#/components/headers/TraceID'}
+        ETag: {$ref: '#/components/headers/ETag'}
+        Cache-Control: {$ref: '#/components/headers/CacheControl'}
+    Healthy:
+      description: All dependencies are available.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Health'}
+          example: {status: ok, components: {database: ok, broker: ok, storage: ok}}
+  schemas:
+    UserID:
+      type: string
+      minLength: 1
+      maxLength: 255
+      pattern: '^[A-Za-z0-9._%+@-]+$'
+    Upload:
+      type: object
+      required: [id, user_id, url, status, created_at]
+      properties:
+        id: {type: string, format: uuid}
+        user_id: {$ref: '#/components/schemas/UserID'}
+        url: {type: string, format: uri-reference}
+        status: {type: string, enum: [processing, ready, failed]}
+        created_at: {type: string, format: date-time}
+    Metadata:
+      allOf:
+        - $ref: '#/components/schemas/Upload'
+        - type: object
+          required: [file_name, mime_type, size, dimensions, thumbnails, updated_at]
+          properties:
+            file_name: {type: string}
+            mime_type: {type: string, enum: [image/jpeg, image/png, image/webp]}
+            size: {type: integer, format: int64, description: Original file size in bytes.}
+            dimensions:
+              type: object
+              required: [width, height]
+              properties:
+                width: {type: integer}
+                height: {type: integer}
+            thumbnails:
+              type: array
+              items:
+                type: object
+                required: [size, url]
+                properties:
+                  size: {type: string, enum: [100x100, 300x300]}
+                  url: {type: string, format: uri-reference}
+            updated_at: {type: string, format: date-time}
+    Error:
+      type: object
+      required: [error]
+      additionalProperties: false
+      properties:
+        error: {type: string}
+        details: {type: string}
+        max_size: {type: integer, format: int64, description: Maximum file size in bytes.}
+    Health:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status: {type: string, enum: [ok, degraded, stopping]}
+        components:
+          type: object
+          additionalProperties: {type: string, enum: [ok, error]}

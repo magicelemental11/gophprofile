@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -143,4 +146,66 @@ func TestImageSecurityHeaders(t *testing.T) {
 	rec := serve(svc, httptest.NewRequest(http.MethodGet, "/api/v1/users/nobody/avatar", nil))
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "inline", rec.Header().Get("Content-Disposition"))
+}
+
+func TestClientIP(t *testing.T) {
+	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("fd00::/8")}
+	tests := map[string]struct {
+		trusted []netip.Prefix
+		remote  string
+		xff     []string
+		want    string
+	}{
+		"trusted proxy":         {trusted, "10.0.0.5:4000", []string{"203.0.113.9"}, "203.0.113.9"},
+		"untrusted spoofed xff": {trusted, "198.51.100.7:4000", []string{"203.0.113.9"}, "198.51.100.7"},
+		"proxy chain":           {trusted, "10.0.0.5:4000", []string{"192.0.2.1, 203.0.113.9, 10.1.2.3"}, "203.0.113.9"},
+		"split headers":         {trusted, "10.0.0.5:4000", []string{"192.0.2.1", "203.0.113.9"}, "203.0.113.9"},
+		"ipv6":                  {trusted, "[fd00::1]:4000", []string{"2001:db8::1"}, "2001:db8::1"},
+		"v4-mapped peer":        {trusted, "[::ffff:10.0.0.5]:4000", []string{"203.0.113.9"}, "203.0.113.9"},
+		"no xff":                {trusted, "10.0.0.5:4000", nil, "10.0.0.5"},
+		"only proxies in xff":   {trusted, "10.0.0.5:4000", []string{"10.0.0.6"}, "10.0.0.5"},
+		"garbage xff":           {trusted, "10.0.0.5:4000", []string{"nope"}, "10.0.0.5"},
+		"nothing trusted":       {nil, "10.0.0.5:4000", []string{"203.0.113.9"}, "10.0.0.5"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			h := NewRouter(Deps{
+				Logger:   slog.New(slog.NewJSONHandler(&buf, nil)),
+				Security: Security{TrustedProxies: tt.trusted},
+			})
+			req := httptest.NewRequest(http.MethodGet, "/health", nil)
+			req.RemoteAddr = tt.remote
+			for _, v := range tt.xff {
+				req.Header.Add("X-Forwarded-For", v)
+			}
+			do(h, req)
+
+			var rec map[string]any
+			require.NoError(t, json.Unmarshal(buf.Bytes(), &rec))
+			assert.Equal(t, tt.want, rec["client_ip"])
+		})
+	}
+}
+
+func TestUploadRateLimitBehindProxy(t *testing.T) {
+	h := secureRouter(t, &fakeService{}, Security{
+		UploadRateLimit: 1,
+		TrustedProxies:  []netip.Prefix{netip.MustParsePrefix("10.42.0.0/16")},
+	})
+	upload := func(remote, xff string) int {
+		req := multipartRequest(t, "file", []byte("img"))
+		req.RemoteAddr = remote
+		if xff != "" {
+			req.Header.Set("X-Forwarded-For", xff)
+		}
+		return do(h, req).Code
+	}
+
+	assert.Equal(t, http.StatusCreated, upload("10.42.0.7:5000", "203.0.113.9"))
+	assert.Equal(t, http.StatusTooManyRequests, upload("10.42.0.7:5000", "203.0.113.9"))
+	assert.Equal(t, http.StatusCreated, upload("10.42.0.7:5000", "203.0.113.10"))
+
+	assert.Equal(t, http.StatusCreated, upload("198.51.100.7:4000", "192.0.2.1"))
+	assert.Equal(t, http.StatusTooManyRequests, upload("198.51.100.7:4000", "192.0.2.2"))
 }

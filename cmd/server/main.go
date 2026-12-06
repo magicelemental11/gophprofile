@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
+	"github.com/magicelemental11/gophprofile/internal/breaker"
 	"github.com/magicelemental11/gophprofile/internal/broker/rabbitmq"
 	"github.com/magicelemental11/gophprofile/internal/config"
 	"github.com/magicelemental11/gophprofile/internal/handlers"
+	"github.com/magicelemental11/gophprofile/internal/health"
 	"github.com/magicelemental11/gophprofile/internal/logger"
 	"github.com/magicelemental11/gophprofile/internal/metrics"
 	"github.com/magicelemental11/gophprofile/internal/repository/postgres"
@@ -26,8 +29,6 @@ import (
 
 const (
 	serviceName     = "gophprofile-server"
-	shutdownTimeout = 10 * time.Second
-	flushTimeout    = 5 * time.Second
 	statsTimeout    = 2 * time.Second
 	storageTopUsers = 10
 	relayInterval   = time.Second
@@ -40,7 +41,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	lg, err := logger.New(os.Stdout, cfg.LogLevel, serviceName)
+	lg, err := logger.New(os.Stdout, cfg.LogLevel, serviceName, cfg.PodName)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -58,8 +59,14 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	baseCtx := context.WithoutCancel(ctx)
+	var shutdownDeadline time.Time
 	defer func() {
-		flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), flushTimeout)
+		deadline := time.Now().Add(flushTimeout)
+		if !shutdownDeadline.IsZero() && shutdownDeadline.Before(deadline) {
+			deadline = shutdownDeadline
+		}
+		flushCtx, cancel := context.WithDeadline(baseCtx, deadline)
 		defer cancel()
 		if err := flushTraces(flushCtx); err != nil {
 			lg.WarnContext(flushCtx, "flush traces", slog.Any("error", err))
@@ -74,88 +81,92 @@ func run(ctx context.Context, cfg config.Server, lg *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	defer repo.Close()
-	if err := repo.Migrate(); err != nil {
+	closeRepoOnReturn := true
+	defer func() {
+		if closeRepoOnReturn {
+			repo.Close()
+		}
+	}()
+	if cfg.MigrateOnStart {
+		err = repo.Migrate(ctx)
+	} else {
+		err = repo.CheckSchema(ctx)
+	}
+	if err != nil {
 		return err
 	}
-	store, err := s3.New(ctx, cfg.S3)
+	storageBreaker := breaker.New("s3", breaker.Settings{Logger: lg})
+	brokerBreaker := breaker.New("broker", breaker.Settings{Logger: lg})
+	store, err := s3.New(ctx, cfg.S3, storageBreaker)
 	if err != nil {
 		return fmt.Errorf("storage: %w", err)
 	}
-	broker, err := rabbitmq.Dial(cfg.AMQPURL)
-	if err != nil {
-		return fmt.Errorf("broker: %w", err)
-	}
-	defer func() { _ = broker.Close() }()
+	broker := &rabbitmq.Publisher{}
 
 	m := metrics.New()
 	err = m.Register(
 		metrics.NewPoolCollector(func() metrics.PoolStat { return repo.PoolStat() }),
 		metrics.NewStatsCollector(repo, storageTopUsers, statsTimeout),
+		breaker.NewCollector(storageBreaker, brokerBreaker),
 	)
 	if err != nil {
 		return err
 	}
-	metricsCtx, stopMetrics := context.WithCancel(ctx)
-	defer stopMetrics()
+	backgroundCtx, stopBackground := context.WithCancel(baseCtx)
+	defer stopBackground()
+	var background sync.WaitGroup
 	metricsErr := make(chan error, 1)
-	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler()) }()
+	background.Go(func() { metricsErr <- metrics.Serve(backgroundCtx, cfg.MetricsAddress, m.Handler(), nil) })
+	background.Go(func() { broker.Maintain(backgroundCtx, cfg.AMQPURL, lg) })
+	background.Go(func() { service.NewRelay(repo, broker, brokerBreaker, lg, relayInterval).Run(backgroundCtx) })
 
-	relayCtx, stopRelay := context.WithCancel(ctx)
-	relayDone := make(chan struct{})
-	go func() {
-		service.NewRelay(repo, broker, lg, relayInterval).Run(relayCtx)
-		close(relayDone)
-	}()
-	defer func() {
-		stopRelay()
-		<-relayDone
-	}()
-
+	var stopping atomic.Bool
 	router := handlers.NewRouter(handlers.Deps{
-		Logger:  lg,
-		Metrics: m,
-		Uploads: m,
-		Health:  map[string]handlers.Pinger{"database": repo, "storage": store, "broker": broker},
-		Avatars: service.NewAvatarService(repo, store, m, lg, cfg.MaxUploadSize),
-		Web:     web,
+		Logger:   lg,
+		Metrics:  m,
+		Uploads:  m,
+		Health:   map[string]health.Pinger{"database": repo, "storage": store, "broker": broker},
+		Stopping: &stopping,
+		Avatars:  service.NewAvatarService(repo, store, m, lg, cfg.MaxUploadSize),
+		Web:      web,
 		Security: handlers.Security{
 			CORSAllowedOrigins: cfg.CORSAllowedOrigins,
 			RateLimitRPS:       cfg.RateLimitRPS,
 			UploadRateLimit:    cfg.UploadRateLimit,
+			TrustedProxies:     cfg.TrustedProxies,
 		},
 	})
-	srv := &http.Server{
-		Addr:              cfg.Address,
-		Handler:           router,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	closed := broker.NotifyClose()
+	httpCtx, stopHTTP := context.WithCancel(baseCtx)
+	defer stopHTTP()
+	requests := &activeRequests{handler: router}
+	srv := newHTTPServer(httpCtx, cfg, requests)
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.ListenAndServe() }()
 	lg.InfoContext(ctx, "server started", slog.String("address", cfg.Address), slog.String("metrics_address", cfg.MetricsAddress))
 
 	var runErr error
+	var delay time.Duration
 	select {
-	case err := <-errCh:
-		return err
-	case err := <-metricsErr:
-		runErr = err
-	case amqpErr, ok := <-closed:
-		runErr = errors.New("broker connection closed")
-		if ok {
-			runErr = fmt.Errorf("broker connection lost: %w", amqpErr)
-		}
+	case runErr = <-errCh:
+	case runErr = <-metricsErr:
 	case <-ctx.Done():
+		delay = cfg.ShutdownDelay
 	}
-	lg.InfoContext(ctx, "shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shutdown: %w", err)
-	}
-	if err := <-errCh; !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return runErr
+	shutdownDeadline = time.Now().Add(delay).Add(cfg.ShutdownTimeout).Add(backgroundTimeout).Add(flushTimeout)
+	shutdownCtx, cancelShutdown := context.WithDeadline(baseCtx, shutdownDeadline)
+	defer cancelShutdown()
+	stopping.Store(true)
+	lg.InfoContext(shutdownCtx, "shutting down", slog.Duration("delay", delay))
+	time.Sleep(delay)
+
+	httpErr := drainHTTP(shutdownCtx, srv, cfg.ShutdownTimeout)
+	stopHTTP()
+	stopBackground()
+	closeRepoOnReturn = false
+	background.Go(func() {
+		requests.wait()
+		repo.Close()
+	})
+	stopErr := waitForBackground(shutdownCtx, &background)
+	return errors.Join(runErr, httpErr, stopErr)
 }
