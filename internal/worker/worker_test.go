@@ -215,7 +215,7 @@ func TestHandleCanceledBeforeStart(t *testing.T) {
 	assert.Empty(t, m.deadLettered)
 }
 
-func TestHandleCancelFinishesAttemptAndSkipsRetry(t *testing.T) {
+func TestHandleCancelReachesActiveAttemptAndSkipsRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var attemptErr error
 	p := &fakeProcessor{errs: []error{errTemporary}, onCall: func(attemptCtx context.Context) {
@@ -230,23 +230,23 @@ func TestHandleCancelFinishesAttemptAndSkipsRetry(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	require.ErrorIs(t, err, errTemporary)
 	assert.Less(t, time.Since(start), baseDelay)
-	assert.NoError(t, attemptErr, "attempt in progress is not canceled")
+	assert.ErrorIs(t, attemptErr, context.Canceled, "cancellation must reach the operation holding a connection")
 	assert.Equal(t, 1, p.calls)
 	assert.Empty(t, p.failed, "interrupted message is not marked failed")
 	assert.Empty(t, m.messages)
 	assert.Empty(t, m.deadLettered)
 }
 
-func TestHandleFailedAfterCancelIsNotInterrupted(t *testing.T) {
+func TestHandleDoesNotMarkFailedAfterCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &fakeProcessor{errs: []error{fmt.Errorf("%w: corrupted", service.ErrPermanent)}, onCall: func(context.Context) { cancel() }}
 	w, _, m := newObservedWorker(p, 5)
 
 	err := w.Handle(ctx, Message{ID: "m", RoutingKey: domain.RoutingUploaded, Body: body(t, domain.AvatarUploadEvent{AvatarID: "a1"})})
 	require.ErrorIs(t, err, service.ErrPermanent)
-	assert.NotErrorIs(t, err, context.Canceled)
-	assert.Equal(t, []string{"a1"}, p.failed)
-	assert.Equal(t, []string{operationProcess}, m.deadLettered)
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, p.failed)
+	assert.Empty(t, m.deadLettered)
 }
 
 func TestBackoffCap(t *testing.T) {

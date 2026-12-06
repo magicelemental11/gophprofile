@@ -64,22 +64,21 @@ func New(proc Processor, metrics Metrics, log *slog.Logger, maxRetries int) *Wor
 	return &Worker{proc: proc, metrics: metrics, log: log, maxRetries: maxRetries, sleep: sleepContext}
 }
 
-// Handle processes one message. A returned error means the message is given up on and should
-// go to the dead-letter queue, unless it wraps context.Canceled: then ctx was canceled between
-// attempts and the message should be redelivered. An attempt in progress is not interrupted.
+// Handle classifies a failed message for dead-lettering unless the context ended, in which
+// case it returns the context error for redelivery. A completed message can still be acknowledged.
 func (w *Worker) Handle(ctx context.Context, m Message) error {
 	start := time.Now()
 	op := operationOf(m.RoutingKey)
 	log := w.log.With(slog.String("message_id", m.ID), slog.String("routing_key", m.RoutingKey))
 	err := w.handle(ctx, m, op, log)
-	if interrupted(ctx, err) {
-		log.InfoContext(ctx, "message interrupted by shutdown", slog.Any("error", err))
-		return err
-	}
 	outcome := domain.OutcomeOf(err)
 	if errors.Is(err, service.ErrDuplicate) {
 		outcome, err = domain.OutcomeSkipped, nil
 		log.InfoContext(ctx, "message already handled")
+	}
+	if err != nil && ctx.Err() != nil {
+		log.InfoContext(ctx, "message interrupted by shutdown", slog.Any("error", err))
+		return errors.Join(err, ctx.Err())
 	}
 	w.metrics.ObserveMessage(ctx, op, outcome, time.Since(start))
 	if err != nil {
@@ -120,11 +119,11 @@ func (w *Worker) handle(ctx context.Context, m Message, op string, log *slog.Log
 	}
 
 	err := w.retry(ctx, op, log, func(ctx context.Context) error { return w.proc.Process(ctx, m.ID, ev) })
-	if errors.Is(err, service.ErrDuplicate) || interrupted(ctx, err) {
+	if errors.Is(err, service.ErrDuplicate) || ctx.Err() != nil {
 		return err
 	}
 	if err != nil {
-		markCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), markTimeout)
+		markCtx, cancel := context.WithTimeout(ctx, markTimeout)
 		defer cancel()
 		if errFail := w.proc.MarkFailed(markCtx, ev.AvatarID); errFail != nil {
 			log.ErrorContext(ctx, "mark avatar failed", slog.String("avatar_id", ev.AvatarID), slog.Any("error", errFail))
@@ -160,7 +159,7 @@ func (w *Worker) retry(ctx context.Context, op string, log *slog.Logger, fn func
 		if ctx.Err() != nil {
 			return errors.Join(err, ctx.Err())
 		}
-		if err = fn(context.WithoutCancel(ctx)); err == nil || errors.Is(err, service.ErrPermanent) || errors.Is(err, service.ErrDuplicate) {
+		if err = fn(ctx); err == nil || ctx.Err() != nil || errors.Is(err, service.ErrPermanent) || errors.Is(err, service.ErrDuplicate) {
 			return err
 		}
 		if attempt == w.maxRetries-1 {
@@ -183,10 +182,6 @@ func (w *Worker) retry(ctx context.Context, op string, log *slog.Logger, fn func
 		}
 	}
 	return err
-}
-
-func interrupted(ctx context.Context, err error) bool {
-	return err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled)
 }
 
 func backoff(attempt int) time.Duration {

@@ -20,7 +20,6 @@ config:
   MIGRATE_ON_START: "false"
   OTEL_EXPORTER_OTLP_ENDPOINT: ""
   TRACE_SAMPLE_RATIO: "1"
-  # Messages handled at once per queue; each full-size decode can take ~256 MiB.
   WORKER_PREFETCH: "2"
   WORKER_MAX_RETRIES: "5"
 
@@ -174,7 +173,6 @@ worker:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "1", memory: 1Gi}
   goMemLimit: 700MiB
-  # Lets the message in flight finish; one interrupted mid-retry goes back to the queue.
   terminationGracePeriodSeconds: 60
 
 # pre-install/pre-upgrade Job running /app/migrate; a failure aborts the release before pods roll.

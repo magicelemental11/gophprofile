@@ -29,6 +29,7 @@ import (
 )
 
 var version = "dev"
+var errShutdownBudget = errors.New("worker shutdown budget exceeded")
 
 const (
 	serviceName     = "gophprofile-worker"
@@ -49,16 +50,45 @@ func main() {
 		log.Fatal(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	err = run(ctx, cfg, lg)
-	stop()
-	if err != nil {
-		lg.Error("worker stopped", slog.Any("error", err))
+	err = runWithShutdownBudget(ctx, shutdownTimeout, func(ctx context.Context, stop context.CancelFunc) error {
+		err := run(ctx, stop, cfg, lg)
+		if err != nil {
+			lg.ErrorContext(ctx, "worker stopped", slog.Any("error", err))
+		} else {
+			lg.InfoContext(ctx, "worker stopped")
+		}
+		return err
+	})
+	if errors.Is(err, errShutdownBudget) {
 		os.Exit(1)
 	}
-	lg.Info("worker stopped")
+	stop()
+	if err != nil {
+		os.Exit(1)
+	}
 }
 
-func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
+func runWithShutdownBudget(ctx context.Context, budget time.Duration, run func(context.Context, context.CancelFunc) error) error {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, stop) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+	}
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("%w: %s", errShutdownBudget, budget)
+	}
+}
+
+func run(ctx context.Context, stop context.CancelFunc, cfg config.Worker, lg *slog.Logger) error {
 	flushTraces, err := telemetry.Setup(ctx, telemetry.Config{ServiceName: serviceName, Version: version, Endpoint: cfg.OTLPEndpoint, SampleRatio: cfg.TraceSampleRatio})
 	if err != nil {
 		return err
@@ -117,17 +147,22 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 		"GET /readyz": health.Ready(lg, checks, health.Timeout, &stopping),
 	}
 	metricsCtx, stopMetrics := context.WithCancel(context.WithoutCancel(ctx))
-	defer stopMetrics()
 	metricsErr := make(chan error, 1)
-	go func() { metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler(), probes) }()
+	metricsDone := make(chan struct{})
+	go func() {
+		defer close(metricsDone)
+		metricsErr <- metrics.Serve(metricsCtx, cfg.MetricsAddress, m.Handler(), probes)
+	}()
+	defer func() {
+		stopMetrics()
+		<-metricsDone
+	}()
 
 	w := worker.New(service.NewProcessor(repo, store, lg), m, lg, cfg.MaxRetries)
 	handle := func(ctx context.Context, m rabbitmq.Message) error {
 		return w.Handle(ctx, worker.Message{ID: m.ID, RoutingKey: m.RoutingKey, Body: m.Body})
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	closed := broker.NotifyClose()
 	errCh := make(chan error, len(consumers))
 	for _, consumer := range consumers {
@@ -149,18 +184,11 @@ func run(ctx context.Context, cfg config.Worker, lg *slog.Logger) error {
 	case runErr = <-metricsErr:
 	}
 	stopping.Store(true)
+	stop()
 	lg.InfoContext(ctx, "stopping consumers")
-	cancel()
-	timer := time.NewTimer(shutdownTimeout)
-	defer timer.Stop()
 	for range pendingConsumerResults {
-		select {
-		case err := <-errCh:
-			if err != nil && runErr == nil {
-				runErr = err
-			}
-		case <-timer.C:
-			return errors.Join(runErr, fmt.Errorf("consumer shutdown exceeded %s", shutdownTimeout))
+		if err := <-errCh; err != nil && runErr == nil {
+			runErr = err
 		}
 	}
 	if runErr != nil && !errors.Is(runErr, context.Canceled) {

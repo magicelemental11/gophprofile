@@ -31,7 +31,7 @@ const (
 
 const (
 	confirmTimeout = 5 * time.Second
-	drainTimeout   = 20 * time.Second
+	drainTimeout   = 15 * time.Second
 )
 
 // Message is a delivered event; ID is the message id set by Publish and used for deduplication.
@@ -42,7 +42,7 @@ type Message struct {
 }
 
 // Handler processes one message; an error sends it to the dead-letter queue, except an error
-// wrapping context.Canceled after ctx is done, which puts the message back to the queue.
+// wrapping the ended context's error, which puts the message back to the queue.
 type Handler func(ctx context.Context, m Message) error
 
 // Broker holds one connection and a confirming publishing channel.
@@ -233,7 +233,7 @@ func handle(ctx context.Context, queue string, d amqp.Delivery, h Handler) {
 	switch {
 	case err == nil:
 		_ = d.Ack(false)
-	case ctx.Err() != nil && errors.Is(err, context.Canceled):
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
 		span.SetAttributes(attribute.Bool("messaging.rabbitmq.requeued", true))
 		_ = d.Nack(false, true)
 	default:

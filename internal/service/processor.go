@@ -165,6 +165,9 @@ func (p *Processor) thumbnails(ctx context.Context, a domain.Avatar, ops []domai
 		keys[s] = k
 	}
 	for _, op := range ops {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var buf bytes.Buffer
 		if err := imaging.Encode(&buf, imaging.Thumbnail(img, op.Size), domain.FormatJPEG); err != nil {
 			return nil, fmt.Errorf("%w: encode thumbnail: %w", ErrPermanent, err)
